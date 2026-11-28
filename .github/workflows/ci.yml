@@ -68,9 +68,16 @@ jobs:
       - name: Privacy check
         env:
           PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
-          RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || format('{0}..{1}', github.event.before, github.sha) }}
+          FROM: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          TO: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           ALLOW: ${{ (github.actor == 'dependabot[bot]' || startsWith(github.head_ref || github.ref_name, 'dependabot/') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork)) && '--allow-missing' || '' }}
-        run: node tools/privacy-check.mjs $ALLOW --range "$RANGE"
+        # A force-push (a rebase) names an old head the clone no longer has, a new branch names all
+        # zeros, and a manual run names none: then check every commit the branch adds to main.
+        run: |
+          if ! git cat-file -e "${FROM}^{commit}" 2>/dev/null; then
+            FROM=$(git merge-base origin/main "$TO")
+          fi
+          node tools/privacy-check.mjs $ALLOW --range "$FROM..$TO"
 
   release:
     needs: [check, privacy]
