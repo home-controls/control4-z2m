@@ -634,9 +634,9 @@ blueprints against them without importing this code.
   a pull request here, and its contract-follow workflow moves the pin to this
   repository's `main` or release by itself afterwards.
 - **After a release:** if the contract is the same, control4-studio re-pins
-  to the release tag by itself. If it changed, control4-studio gets an issue
-  asking for `npm run sync-contract -- <tag>` in a pull request. A
-  control4-studio release needs a release here first.
+  to the release tag by itself. If it changed, control4-studio's workflow
+  opens a pull request there that syncs it, with CI checking the blueprints
+  against it. A control4-studio release needs a release here first.
 
 ## Several coordinators
 
