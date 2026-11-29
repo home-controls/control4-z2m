@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Documentation
+    url: https://github.com/home-controls/control4-z2m/wiki
+    about: Installing, pairing, every supported device, the MQTT API and the instance status are in the wiki.
   - name: Blueprints, packages and Control4 Studio
     url: https://github.com/home-controls/control4-studio/issues
     about: The Home Assistant blueprints, the packages and the Studio add-on live in control4-studio. Report them there.

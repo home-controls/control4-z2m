@@ -12,7 +12,7 @@ body:
     id: model
     attributes:
       label: Model (for a new model)
-      description: The part number, and its check-in string if Zigbee2MQTT logged one (an unsupported model logs its frames; README, "Pairing").
+      description: The part number, and its check-in string if Zigbee2MQTT logged one (an unsupported model logs its frames: the wiki's Pairing page).
   - type: textarea
     id: evidence
     attributes:

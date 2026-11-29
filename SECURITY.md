@@ -2,7 +2,7 @@
 
 control4-z2m runs inside Zigbee2MQTT and talks to Control4 devices on your Zigbee network. It
 opens no network ports of its own; it reads and writes MQTT topics under Zigbee2MQTT's base topic
-and the shared `control4/` namespace (README, "MQTT API"), so anyone who can publish to your MQTT
+and the shared `control4/` namespace (the wiki's [MQTT API](https://github.com/home-controls/control4-z2m/wiki/MQTT-API) page), so anyone who can publish to your MQTT
 broker can command your devices through it, as they can through Zigbee2MQTT itself. Keep the broker
 behind authentication.
 
@@ -15,5 +15,5 @@ report is published once one is available.
 
 ## Supported versions
 
-Only the newest release gets fixes. The README's "Install" section says how to update: with Control4 Studio,
+Only the newest release gets fixes. The wiki's [Install](https://github.com/home-controls/control4-z2m/wiki/Install) page says how to update: with Control4 Studio,
 or by hand.

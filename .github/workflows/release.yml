@@ -94,7 +94,7 @@ jobs:
                note="" ;;
           esac
           cat > notes.md <<EOF
-          control4-z2m $VERSION, build \`$ID\`. Once Zigbee2MQTT loads these files, the extension's status reports version $VERSION and this build, and its start-up line names the version (see "Instance status" in the README).
+          control4-z2m $VERSION, build \`$ID\`. Once Zigbee2MQTT loads these files, the extension's status reports version $VERSION and this build, and its start-up line names the version (see https://github.com/$REPO/wiki/Instance-status).
 
           $note
 
@@ -111,7 +111,7 @@ jobs:
 
           Or download \`control4-extension.mjs\` and \`control4-converter.mjs\` and save them as those two files. Both must be named \`control4.mjs\`. \`SHA256SUMS\` lists their checksums. Then restart Zigbee2MQTT.
 
-          The README's Install section covers both. The Home Assistant blueprints and packages are in control4-studio too.
+          The wiki's Install page covers both: https://github.com/$REPO/wiki/Install. The Home Assistant blueprints and packages are in control4-studio too.
 
           The newest release is always at https://github.com/$REPO/releases/latest/download/control4-z2m.zip
 

@@ -10,5 +10,5 @@
 
 - [ ] `npm run check` passes, and `dist/` is rebuilt and committed with the change
 - [ ] A `dist/` change raises `package.json`'s version (patch for a fix, minor for a feature)
-- [ ] Docs updated where behaviour changed (README, docs/, GLOSSARY.md)
+- [ ] Docs updated where behaviour changed (GLOSSARY.md, docs/adr/, and the wiki pages named here, edited once this merges)
 - [ ] No names of people or rooms, house names, hostnames, IP addresses or emails in files, commits or this description
