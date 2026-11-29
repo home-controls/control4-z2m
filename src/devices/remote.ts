@@ -91,9 +91,28 @@ function format(template: string, fields: Record<string, string>): string {
     });
 }
 
+/**
+ * The fields a `show_list` /set takes; the Home Assistant contract lists them. `tag` is the caller's own
+ * string, given back on the list's `menu_select` or `menu_cancel`, so a pick says which list it came from
+ * when a title can't (two lists can share one, and an entity's name can change).
+ */
+export const SHOW_LIST_FIELDS = ["title", "items", "selected_index", "tag"] as const;
+
+/** A `show_list` /set's value: only the fields SHOW_LIST_FIELDS names can be read from it. */
+type ShowListRequest = Partial<Record<(typeof SHOW_LIST_FIELDS)[number], unknown>>;
+
+/** A `show_list`'s tag: "" when it has none; a string, number or boolean as its text; anything else refused. */
+function listTag(raw: unknown): string {
+    if (raw === undefined || raw === null) return "";
+    if (typeof raw === "object") throw new Error("show_list: tag must be a string");
+    return String(raw);
+}
+
 interface Menu {
     listId: number;
     title: string;
+    /** The caller's tag for the list ("" for none): kept through a page turn and a wake's re-show. */
+    tag: string;
     items: string[];
     icons?: (number | undefined)[];
     selectedIndex: number;
@@ -397,12 +416,12 @@ export class Remote extends C4Device {
         return this.listId;
     }
 
-    async showList(title: string, items: string[], selectedIndex: number, titleIcon = this.titleIcon): Promise<void> {
+    async showList(title: string, items: string[], selectedIndex: number, opts: {titleIcon?: number; tag?: string} = {}): Promise<void> {
         if (!items.length) throw new Error("show_list: items must contain at least one entry");
         const sel = Math.max(0, Math.min(items.length - 1, Math.trunc(selectedIndex) || 0));
         const listId = this.nextListId();
-        this.menu = {listId, title, items, selectedIndex: sel};
-        const head = `c4.ln.sl ${hex4(listId)} ${hex4(items.length)} ${hex4(sel)} "${String.fromCharCode(titleIcon & 0xff)}`;
+        this.menu = {listId, title, tag: opts.tag ?? "", items, selectedIndex: sel};
+        const head = `c4.ln.sl ${hex4(listId)} ${hex4(items.length)} ${hex4(sel)} "${String.fromCharCode((opts.titleIcon ?? this.titleIcon) & 0xff)}`;
         const shown = fitLcd((s) => `0i${SEQ0} ${head}${s}"`, sanitize(title));
         this.menu.header = `${head}${shown}"`;
         try {
@@ -436,7 +455,7 @@ export class Remote extends C4Device {
         this.spawn(
             (async () => {
                 const icons = menu.icons;
-                await this.showList(menu.title, menu.items, next);
+                await this.showList(menu.title, menu.items, next, {tag: menu.tag});
                 if (this.menu) {
                     this.menu.cursor = next;
                     if (icons) this.menu.icons = icons;
@@ -449,8 +468,15 @@ export class Remote extends C4Device {
         const menu = this.menu?.listId === listId ? this.menu : undefined;
         const item = menu && idx >= 0 && idx < menu.items.length ? menu.items[idx] : null;
         this.menu = undefined;
-        this.emitEvent("menu_select", {action_list_id: listId, action_selected_index: idx, action_item: item, action_title: menu?.title ?? ""});
-        this.log.info(`Control4 ${this.name}: menu_select list=0x${hex4(listId)} idx=${idx} item=${item}`);
+        const tag = menu?.tag ?? "";
+        this.emitEvent("menu_select", {
+            action_list_id: listId,
+            action_selected_index: idx,
+            action_item: item,
+            action_title: menu?.title ?? "",
+            action_tag: tag,
+        });
+        this.log.info(`Control4 ${this.name}: menu_select list=0x${hex4(listId)} idx=${idx} item=${item}${tag ? ` tag=${tag}` : ""}`);
         // Keep the room on row 1 and show the pick as the source, as the Director does.
         this.spawn(
             (async () => {
@@ -463,15 +489,16 @@ export class Remote extends C4Device {
                 } catch {
                     // asleep
                 }
-                await this.closeList();
+                // A list shown while the rows went out (a sub-menu the pick opened) stays up.
+                if (!this.menu) await this.closeList();
             })(),
         );
     }
 
     private menuCancel(listId: number, idx: number): void {
-        const title = this.menu?.listId === listId ? this.menu.title : "";
+        const menu = this.menu?.listId === listId ? this.menu : undefined;
         this.menu = undefined;
-        this.emitEvent("menu_cancel", {action_list_id: listId, action_selected_index: idx, action_title: title});
+        this.emitEvent("menu_cancel", {action_list_id: listId, action_selected_index: idx, action_title: menu?.title ?? "", action_tag: menu?.tag ?? ""});
         this.spawn(this.closeList());
     }
 
@@ -529,10 +556,10 @@ export class Remote extends C4Device {
 
     // -- control -----------------------------------------------------------------
 
-    protected async showListFromPayload(data: Record<string, unknown>): Promise<void> {
+    protected async showListFromPayload(data: ShowListRequest): Promise<void> {
         const raw = data.items;
         const items = Array.isArray(raw) ? raw.map((x) => String(x ?? "")) : String(raw ?? "").split("|");
-        await this.showList(String(data.title ?? ""), items, Number(data.selected_index ?? 0));
+        await this.showList(String(data.title ?? ""), items, Number(data.selected_index ?? 0), {tag: listTag(data.tag)});
     }
 
     override async setValue(key: string, value: unknown, meta: SetMeta): Promise<Payload | undefined> {
@@ -605,7 +632,8 @@ export class Sr260 extends Remote {
     private messageTimer: NodeJS.Timeout | undefined;
 
     /** Titles / items may start with a `[xx]` glyph code from the icon table. */
-    protected override async showListFromPayload(data: Record<string, unknown>): Promise<void> {
+    protected override async showListFromPayload(data: ShowListRequest): Promise<void> {
+        const tag = listTag(data.tag);
         const [titleIcon, title] = splitGlyph(String(data.title ?? ""));
         const raw = data.items;
         const rawItems = Array.isArray(raw) ? raw.map((x) => String(x ?? "")) : String(raw ?? "").split("|");
@@ -615,7 +643,7 @@ export class Sr260 extends Remote {
             icons.push(g);
             return label;
         });
-        await this.showList(title, labels, Number(data.selected_index ?? 0), titleIcon ?? 0x81);
+        await this.showList(title, labels, Number(data.selected_index ?? 0), {titleIcon: titleIcon ?? 0x81, tag});
         if (this.menu && icons.some((g) => g !== undefined)) this.menu.icons = icons;
     }
 
