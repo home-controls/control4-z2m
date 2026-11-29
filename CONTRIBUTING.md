@@ -91,7 +91,8 @@ commits, and prints the push and `gh pr create` commands. Patch for fixes, minor
 breaking change to the `/set` keys, topics or the Home Assistant contract.
 
 1. **Release candidate.** Its merge publishes a GitHub pre-release, which the latest-release link below
-   skips. Install it on real Zigbee2MQTT instances and test it. A fix found there is a source-only pull
+   skips. Install it on real Zigbee2MQTT instances and test it: Control4 Studio's Zigbee2MQTT tab offers
+   release candidates, or copy the files by hand (README, Install). A fix found there is a source-only pull
    request, then the next candidate.
 2. **Release.** Only from its own candidate, and only while `src/` is unchanged since that candidate was
    published, so a release ships exactly the code that was tested; CI refuses anything else

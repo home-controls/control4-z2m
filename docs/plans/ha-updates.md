@@ -9,6 +9,13 @@ and converter, the blueprints, and optionally the packages. It shows up as one u
 blueprint it carries. The blueprint and package parts of this plan belong there now; what stays here is the extension
 and the converter.
 
+**2026-11-29.** Control4 Studio's **Zigbee2MQTT** tab now installs and updates the extension and converter, on the
+design below: it lists every instance with the release it runs, offers newer releases (release candidates included),
+checks the files against `SHA256SUMS`, saves them through `bridge/request/converter/save` and `extension/save` without
+a restart, counts an update only when the instance's status reports the new build, and puts the old files back when
+it doesn't. What it doesn't do is this plan's update entity in Settings → Updates. The README's Install section
+describes Studio and the manual install side by side.
+
 ## Why
 
 Installing or updating control4-z2m is manual today. You unzip the release into the Zigbee2MQTT data folder, restart

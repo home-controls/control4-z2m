@@ -15,4 +15,5 @@ report is published once one is available.
 
 ## Supported versions
 
-Only the newest release gets fixes. The README's "Install" section says how to update.
+Only the newest release gets fixes. The README's "Install" section says how to update: with Control4 Studio,
+or by hand.

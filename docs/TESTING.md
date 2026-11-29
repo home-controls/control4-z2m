@@ -23,20 +23,23 @@ again.
 
 1. **Zigbee2MQTT 2.x on an Ember coordinator**: a Silicon Labs radio such as the SkyConnect / ZBT-1 / ZBT-2, the
    Sonoff ZBDongle-E, or the HA Yellow. `configuration.yaml` needs `serial.adapter: ember` and
-   `advanced.enable_external_js: true`. zstack (TI), deCONZ / ConBee, zigate and the legacy `ezsp` driver are not
-   supported (an `ezsp` transport is in review as pull request #1).
+   `advanced.enable_external_js: true`. Older EmberZNet firmware works through the legacy `serial.adapter: ezsp`
+   driver. zstack (TI), deCONZ / ConBee and zigate are not supported.
 2. **Install the latest release** from the repo's
    [Releases page](https://github.com/home-controls/control4-z2m/releases). Each release is a version,
-   named "control4-z2m <version>" (tag `v<version>`):
-   - Download `control4-z2m.zip` from the latest one (always at
+   named "control4-z2m <version>" (tag `v<version>`). Either:
+   - With [Control4 Studio](https://github.com/home-controls/control4-studio), the Home Assistant add-on: its
+     **Zigbee2MQTT** tab installs a release on one instance or all of them, without restarting Zigbee2MQTT, and
+     offers release candidates too (marked as such) when you're asked to test one.
+   - Or by hand: download `control4-z2m.zip` from the latest one (always at
      <https://github.com/home-controls/control4-z2m/releases/latest/download/control4-z2m.zip>) and unzip it into
      the Zigbee2MQTT data folder, the one holding `configuration.yaml` (`/config/zigbee2mqtt` in the Home
      Assistant add-on). That gives `external_extensions/control4.mjs` and `external_converters/control4.mjs`.
-   - Or download `control4-extension.mjs` and `control4-converter.mjs` and save each as `control4.mjs` in
-     `external_extensions/` and `external_converters/` respectively.
-   - `SHA256SUMS` in the same release lets you check the downloads.
+     Or download `control4-extension.mjs` and `control4-converter.mjs` and save each as `control4.mjs` in
+     `external_extensions/` and `external_converters/` respectively. `SHA256SUMS` in the same release lets you
+     check the downloads. Then restart Zigbee2MQTT.
 
-   Then restart Zigbee2MQTT. The README's **Install** section has the details. Note the version: the Zigbee2MQTT log
+   The README's **Install** section has the details of both. Note the version: the Zigbee2MQTT log
    says `Control4: extension started: … (control4-z2m <version>, …)`, and Home Assistant shows the **Control4
    build** sensor on the Zigbee2MQTT Bridge device, whose build matches the one in the release notes.
 3. **Turn on Control4 debug logging**, for this extension only. In `configuration.yaml`:

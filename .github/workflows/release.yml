@@ -100,14 +100,18 @@ jobs:
 
           ## Install
 
-          Unzip \`control4-z2m.zip\` into the Zigbee2MQTT data folder, the one holding \`configuration.yaml\` (\`/config/zigbee2mqtt\` in the Home Assistant add-on). It holds
+          Each Zigbee2MQTT instance's \`configuration.yaml\` needs \`serial.adapter: ember\` and \`advanced.enable_external_js: true\`. Then either:
+
+          **With Control4 Studio**, the Home Assistant add-on from https://github.com/home-controls/control4-studio: its Zigbee2MQTT tab offers this release (a release candidate is marked as one) and installs it on one instance or all of them, without restarting Zigbee2MQTT. It checks the files against \`SHA256SUMS\` first, and puts the old files back on an instance that doesn't come up running this build.
+
+          **By hand:** unzip \`control4-z2m.zip\` into the Zigbee2MQTT data folder, the one holding \`configuration.yaml\` (\`/config/zigbee2mqtt\` in the Home Assistant add-on). It holds
 
               external_extensions/control4.mjs
               external_converters/control4.mjs
 
-          Or download \`control4-extension.mjs\` and \`control4-converter.mjs\` and save them as those two files. Both must be named \`control4.mjs\`. \`SHA256SUMS\` lists their checksums.
+          Or download \`control4-extension.mjs\` and \`control4-converter.mjs\` and save them as those two files. Both must be named \`control4.mjs\`. \`SHA256SUMS\` lists their checksums. Then restart Zigbee2MQTT.
 
-          \`configuration.yaml\` needs \`serial.adapter: ember\` and \`advanced.enable_external_js: true\`. Then restart Zigbee2MQTT. The README covers the rest. The Home Assistant blueprints and packages are in https://github.com/home-controls/control4-studio.
+          The README's Install section covers both. The Home Assistant blueprints and packages are in control4-studio too.
 
           The newest release is always at https://github.com/$REPO/releases/latest/download/control4-z2m.zip
 
