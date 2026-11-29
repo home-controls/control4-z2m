@@ -98,8 +98,8 @@ Dependabot (`.github/dependabot.yml`) opens weekly, grouped updates for the work
 ## This repository
 
 One Node project at the repository root: a Zigbee2MQTT external extension and external converter written in
-TypeScript, bundled into `dist/`, plus the Home Assistant blueprints and packages that go with them. There is no Python
-code and no web page.
+TypeScript, bundled into `dist/`. The Home Assistant blueprints and packages live in control4-studio, checked against
+`contract/home-assistant.json`. There is no Python code and no web page.
 
 ### CI
 
@@ -125,9 +125,8 @@ zigbee-herdsman that Zigbee2MQTT `dev` and its newest release pin, opening an is
 - `dist/` is committed, but it is the last release's build: only a release pull request changes it. `npm run build`
   (and `npm run check`) rewrites it, so drop it before committing a source change: `git checkout origin/main -- dist`.
   Biome doesn't check it.
-- `blueprints/c4_device.yaml` comes from `tools/gen-c4-device.mjs`; the SR250 / SR260 / keypad-LED blueprints are
-  ported from the ZHA originals in `tools/zha-blueprints/` (copied, not linted) by `tools/port-zha-blueprints.mjs`.
-  Tests check both match their generator.
+- `contract/home-assistant.json` is written by `test/ha-contract.test.ts` (`npx vitest run -u test/ha-contract.test.ts`);
+  never edit it by hand.
 - `test/fixtures/` holds recorded traces and expected output, not linted.
 
 ### Running the checks
