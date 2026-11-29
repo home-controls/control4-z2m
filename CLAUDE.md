@@ -21,6 +21,8 @@ packages and the Control4 Studio add-on live in `home-controls/control4-studio`.
 `contract/home-assistant.json`, which `test/ha-contract.test.ts` writes from the source: never edit it by hand.
 A change that alters it is a change to what Home Assistant sees: rewrite it with
 `npx vitest run -u test/ha-contract.test.ts` and say in the pull request what changed for the blueprints.
+A change that also needs a blueprint gets a control4-studio pull request alongside; they merge in either order
+(control4-studio's contract-follow workflow re-pins its copy afterwards).
 
 ## Agent skills
 

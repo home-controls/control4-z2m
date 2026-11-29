@@ -626,8 +626,17 @@ blueprints against them without importing this code.
 - **When it changes:** CI fails until you rewrite it with
   `npx vitest run -u test/ha-contract.test.ts`. A change to this file is a
   change to what Home Assistant sees, so say in the pull request what changed
-  for the blueprints. After a release, control4-studio picks it up with
-  `npm run sync-contract -- <tag>`.
+  for the blueprints.
+- **Changes that need both repositories** (a new model or event, and the
+  blueprint that uses it): open a pull request in each. control4-studio's
+  pins this branch's contract (`npm run sync-contract -- <branch>`). They can
+  merge **in either order**: control4-studio's CI accepts a contract still in
+  a pull request here, and its contract-follow workflow moves the pin to this
+  repository's `main` or release by itself afterwards.
+- **After a release:** if the contract is the same, control4-studio re-pins
+  to the release tag by itself. If it changed, control4-studio's workflow
+  opens a pull request there that syncs it, with CI checking the blueprints
+  against it. A control4-studio release needs a release here first.
 
 ## Several coordinators
 
