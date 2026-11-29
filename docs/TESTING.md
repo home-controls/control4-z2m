@@ -217,7 +217,7 @@ menus work is in [the SR260 research notes](research/sr260-remote.md), and setti
 | 5 | From HA: set **Text colour** (SR260 only) to `#FF0000`, then a palette name such as `blue`, then a byte such as `224` | The text changes colour each time. A darker colour also makes the text dimmer: the colour sets its brightness too |
 | 6 | Read **Battery** | A plausible percentage |
 
-On an SR260, also try the blueprints, if you use them:
+On an SR260, also try control4-studio's blueprints, if you use them:
 
 | # | Do | Expect |
 |---|---|---|

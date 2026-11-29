@@ -185,5 +185,5 @@ holds for the APD120 and SW120277 as well, which don't name those wires yet.
 5. **The Gen1 LSZ switches and SR-150 remote** need their button frames before anything else. Their fingerprints
    may well come back empty.
 6. **Aux keypads on the APD120 / SW120277** (wires 07 / 08) need names there too, as the KD120 has.
-7. **Blueprints and tools.** The `c4_device` blueprint's model picker, `gen-c4-device.mjs` and `c4-scenarios.mjs`
+7. **Blueprints and tools.** The `c4_device` blueprint's model picker, `gen-c4-device.mjs` and `c4-scenarios.mjs` (in control4-studio)
    don't list the new models yet. Add each once a real one has confirmed its buttons.

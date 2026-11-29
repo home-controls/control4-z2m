@@ -3,10 +3,10 @@ Copyright 2026 the control4-z2m contributors
 
 This product is a Zigbee2MQTT port of control4-zha-quirks (Copyright 2026 the
 control4-zha-quirks contributors, Apache License 2.0), and includes software
-and documents derived from it: the device protocol logic now in src/, and the
-SR250 / SR260 / keypad LED blueprints in blueprints/, which
-tools/port-zha-blueprints.mjs ports from that project's ZHA blueprints. Those
-ZHA blueprints are included unchanged in tools/zha-blueprints/.
+and documents derived from it: the device protocol logic now in src/. (The
+SR250 / SR260 / keypad LED blueprints ported from that project's ZHA blueprints
+moved to control4-studio, https://github.com/home-controls/control4-studio,
+with their NOTICE.)
 
 control4-zha-quirks in turn includes software derived from the Control4 quirks
 package in pvanbaren/zha-device-handlers (branch "control4",
@@ -14,8 +14,7 @@ zhaquirks/control4/),
 https://github.com/pvanbaren/zha-device-handlers/tree/control4/zhaquirks/control4
 itself part of a fork of zigpy/zha-device-handlers
 (https://github.com/zigpy/zha-device-handlers), licensed under the
-Apache License, Version 2.0. The SR260 blueprints and the upstream protocol
-documents (C4-Z2IO-ZP, the APD120 dimmer, the SF120 fan controller, the scene
+Apache License, Version 2.0. The upstream protocol documents (C4-Z2IO-ZP, the APD120 dimmer, the SF120 fan controller, the scene
 controller, the SR260 remote, the switched outlet) originate there.
 
 Protocol knowledge was also drawn from the following projects, credited in the

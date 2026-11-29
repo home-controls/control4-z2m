@@ -48,15 +48,13 @@ npm run canary -- dev   # our checks against the herdsman that Zigbee2MQTT dev p
   bundle fresh, and fails a pull request that changes `dist/` without being a release.
 - **Releases are pull requests of their own** (Releases, below), so several changes ship together and a
   release candidate is tested before the release (ADR 0008).
-- **Tests:** vitest, in `test/`. `test/rig.ts` drives a whole runtime with a fake radio; the c4_device
-  blueprint is rendered as Home Assistant would (`test/c4-device.ts`), and so are the other blueprints'
-  templates (`test/blueprints.test.ts`). The README's Development section lists the tools.
-- **Generated files:** don't edit them by hand.
-  - `blueprints/c4_device.yaml` comes from `tools/gen-c4-device.mjs` (a test checks they match).
-  - The SR250 / SR260 / keypad-LED blueprints are ported from the ZHA originals in `tools/zha-blueprints/` by
-    `tools/port-zha-blueprints.mjs`; a fix to one of them goes into that tool, then
-    `node tools/port-zha-blueprints.mjs` regenerates them (a test checks they match).
-  - `blueprints/c4_sr260_screen.yaml` is written here, not ported.
+- **Tests:** vitest, in `test/`. `test/rig.ts` drives a whole runtime with a fake radio. The README's
+  Development section lists the tools.
+- **The Home Assistant contract:** `contract/home-assistant.json` is what the blueprints and packages in
+  [control4-studio](https://github.com/home-controls/control4-studio) may rely on (models, event types, `/set`
+  keys, events). `test/ha-contract.test.ts` writes it; don't edit it by hand. A change that alters it fails CI
+  until `npx vitest run -u test/ha-contract.test.ts` rewrites it, and its pull request says what changed for
+  the blueprints: control4-studio picks it up with `npm run sync-contract -- <tag>` after a release.
 - **Code style:** [docs/CODE_STYLE.md](docs/CODE_STYLE.md): formatting and lint rules (Biome, `biome.json`),
   TypeScript, where code goes, comments, tests, commits. CI fails on anything `npm run lint` reports.
 - **Words:** use the terms in [GLOSSARY.md](GLOSSARY.md). A decision that would surprise a reader gets an
@@ -84,7 +82,7 @@ npm run release -- final       # promote the tested candidate: 0.4.2-rc.2 -> 0.4
 
 It branches `release/<version>` from `origin/main`, raises the version, builds, runs `npm run check`,
 commits, and prints the push and `gh pr create` commands. Patch for fixes, minor for features, major for a
-breaking change to the `/set` keys, topics or blueprints.
+breaking change to the `/set` keys, topics or the Home Assistant contract.
 
 1. **Release candidate.** Its merge publishes a GitHub pre-release, which the latest-release link below
    skips. Install it on real Zigbee2MQTT instances and test it. A fix found there is a source-only pull

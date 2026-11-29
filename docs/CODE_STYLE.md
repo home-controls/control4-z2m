@@ -47,8 +47,8 @@ privacy check); the rest is for review. `npm run format` fixes formatting and im
 - `src/z2m/`: everything that touches Zigbee2MQTT: the extension, the definitions (exposes, `/set`
   keys), the status. Zigbee2MQTT's own modules are imported only here.
 - `tools/`: Node scripts (`.mjs`). One that tests import gets a `.d.mts` beside it with its types.
-- `blueprints/`, `packages/`: Home Assistant. Generated ones say so at the top; change their generator
-  (`tools/gen-c4-device.mjs`, `tools/port-zha-blueprints.mjs`), never the file.
+- `contract/`: the Home Assistant contract, written by `test/ha-contract.test.ts`, never edited. The
+  blueprints and packages live in control4-studio.
 - `dist/`: built by `npm run build`, committed, never edited.
 
 ## Comments
@@ -64,13 +64,13 @@ privacy check); the rest is for review. `npm run format` fixes formatting and im
 - Test names are sentences about behaviour: `it("never uses list 0001 (an SR260 draws it as a heading), and wraps past it")`.
 - Use the rig (`test/rig.ts`) and fake timers (`vi.useFakeTimers()`, `tick`) for anything with time in it;
   a test that waits on real time or on `Math.random` is flaky. Pin what you depend on.
-- Blueprint templates are rendered with the test HA engine (`test/c4-device/engine.ts`), which a
-  conformance probe holds to a real Home Assistant.
+- What Home Assistant automations may rely on is pinned in `contract/home-assistant.json` (`test/ha-contract.test.ts`);
+  the blueprints' own tests are in control4-studio.
 
 ## Commits and pull requests
 
 - One logical change per commit. The subject is one line saying what changed, optionally after an area or a
-  type: `SR260: text colour (c4.zr.tc)` or `fix(blueprints): SR260 mutes only a target that can mute`.
+  type: `SR260: text colour (c4.zr.tc)` or `fix(sr260): answer a read on 0xC25D record by record`.
 - The body says why, and what was checked (tests, hardware, model and firmware).
 - A pull request closes its issue (`Closes #n`), passes CI, and leaves `dist/` and the version alone;
   only a release pull request changes them (CONTRIBUTING.md).

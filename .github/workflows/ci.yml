@@ -159,7 +159,7 @@ jobs:
 
           Or download \`control4-extension.mjs\` and \`control4-converter.mjs\` and save them as those two files. Both must be named \`control4.mjs\`. \`SHA256SUMS\` lists their checksums.
 
-          \`configuration.yaml\` needs \`serial.adapter: ember\` and \`advanced.enable_external_js: true\`. Then restart Zigbee2MQTT. The README covers the rest, including the Home Assistant blueprints and packages.
+          \`configuration.yaml\` needs \`serial.adapter: ember\` and \`advanced.enable_external_js: true\`. Then restart Zigbee2MQTT. The README covers the rest. The Home Assistant blueprints and packages are in https://github.com/home-controls/control4-studio.
 
           The newest release is always at https://github.com/$REPO/releases/latest/download/control4-z2m.zip
 
