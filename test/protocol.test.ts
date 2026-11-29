@@ -13,6 +13,7 @@ import {
     parseReportAttributes,
     parseZclHeader,
     pctToBrightness,
+    printable,
     scaleHex,
     scaleRgb,
     stripAppHeader,
@@ -33,6 +34,14 @@ describe("ASCII frames", () => {
         expect(parseFrame(Buffer.from("0r0043 000 c4.sy.blv AT25DF041A-4.0.10.0 \0 \xf9", "latin1")).tokens.at(-1)).toBe("AT25DF041A-4.0.10.0");
         expect(parseFrame(Buffer.from('0r0044 000 c4.sy.ri " SW RBT"\0(\0', "latin1")).tokens.at(-1)).toBe('" SW RBT"');
         expect(parseFrame(Buffer.from("0r0045 000 c4.sy.zpw 00\0\0", "latin1")).tokens.at(-1)).toBe("00");
+    });
+
+    it("escapes control characters in device text, so none reaches Home Assistant (#51)", () => {
+        // PostgreSQL can't store a NUL, and Home Assistant's recorder writes what the extension publishes.
+        expect(printable("c4.sy.xx ab\x01cd\x1bef\x7f")).toBe("c4.sy.xx ab\\x01cd\\x1bef\\x7f");
+        expect(printable("a\0b\tc")).toBe("a\\x00b\\x09c");
+        // Printable ASCII and latin-1 glyph bytes stay as they are.
+        expect(printable('" SW RBT" \xe9\xf9')).toBe('" SW RBT" \xe9\xf9');
     });
 
     it("keeps quoted arguments together", () => {
@@ -109,6 +118,14 @@ describe("ZCL", () => {
         expect(attrs.get(0x0004)).toBe("03.22.41");
         expect(attrs.get(0x0000)).toBe(2);
         expect(attrs.get(0x0006)).toBe(0x3a);
+    });
+
+    it("ends a character string at its first NUL, as a frame's text does (#51)", () => {
+        const s = Buffer.from("03.22.41\0\0\0", "latin1");
+        const attrs = parseReportAttributes(Buffer.concat([Buffer.from([0x04, 0x00, 0x42, s.length]), s, Buffer.from([0x00, 0x00, 0x20, 0x02])]));
+        expect(attrs.get(0x0004)).toBe("03.22.41");
+        // The records after it still parse.
+        expect(attrs.get(0x0000)).toBe(2);
     });
 
     it("parses a read attributes response, skipping failed records", () => {

@@ -29,6 +29,21 @@ export function sanitize(text: unknown): string {
         .replace(/"/g, "");
 }
 
+/**
+ * Device text made safe to publish (#51): each control character (C0 or DEL) becomes a `\xNN` escape, so none
+ * reaches Home Assistant, whose recorder can't store a NUL on PostgreSQL, while a probe still shows every byte.
+ * Printable ASCII and latin-1 glyph bytes pass through.
+ */
+export function printable(text: string): string {
+    return text.replace(/[^\x20-\x7e\x80-￿]/g, (c) => `\\x${hex2(c.charCodeAt(0))}`);
+}
+
+/** Text up to its first NUL, as a C string ends: the devices pad some values with NULs and stray bytes after it. */
+function untilNul(text: string): string {
+    const nul = text.indexOf("\0");
+    return nul >= 0 ? text.slice(0, nul) : text;
+}
+
 const APP_HEADER_PROFILES = [PROFILE_NETWORK, PROFILE_BUTTON, PROFILE_OUTLET].map((p) => [p & 0xff, p >> 8]);
 
 /** Some frames carry an 8-byte C4 application header (profile LE at bytes 4-5). */
@@ -54,9 +69,7 @@ export interface ParsedFrame {
 export function parseFrame(data: Buffer): ParsedFrame {
     // A frame's text ends at its first NUL, as a C string does: the Gen3 board pads some
     // replies with NULs and stray bytes after the value (`0r0042 000 c4.sy.fwv 4.4.16 \0\0\0`).
-    const raw = stripAppHeader(data).toString("latin1");
-    const nul = raw.indexOf("\0");
-    const text = (nul >= 0 ? raw.slice(0, nul) : raw).trim();
+    const text = untilNul(stripAppHeader(data).toString("latin1")).trim();
     const tokens = tokenize(text);
     const head = tokens[0] ?? "";
     const prefix = head.slice(0, 2);
@@ -144,7 +157,8 @@ function readValue(type: number, buf: Buffer, i: number): [ZclValue, number] | u
         const end = i + 1 + len;
         if (end > buf.length) return undefined;
         const raw = buf.subarray(i + 1, end);
-        return [type === 0x42 ? raw.toString("latin1") : Buffer.from(raw), end];
+        // A character string ends at its first NUL too: a check-in's firmware can arrive padded (#51).
+        return [type === 0x42 ? untilNul(raw.toString("latin1")) : Buffer.from(raw), end];
     }
     const size = FIXED_SIZES[type];
     if (size === undefined || i + size > buf.length) return undefined;

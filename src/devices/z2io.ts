@@ -9,7 +9,7 @@
  */
 
 import {Z2IO_CONTACTS_HW, Z2IO_DEFAULT_MODE, Z2IO_MODES} from "../core/constants";
-import {hex4, type ParsedFrame, parseHex} from "../core/protocol";
+import {hex4, type ParsedFrame, parseHex, printable} from "../core/protocol";
 import {C4Device, type Payload, type SetMeta, toBool, toNumber} from "./base";
 
 export const Z2IO_EP = 197;
@@ -141,7 +141,7 @@ export class Z2io extends C4Device {
                 return;
             }
             case "c4.sy.fwv":
-                if (v) this.publish({firmware: v});
+                if (v) this.publish({firmware: printable(v)});
                 return;
         }
     }
