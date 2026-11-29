@@ -112,7 +112,8 @@ days; Text colour, below). The remote's own resends were 1-4 % in most samples, 
 ## The rows
 
 `c4.ln.ri "<room>" "<source>"` sets both rows at once: row 1 the room (`room_name`), row 2 the source
-(`active_source`). The extension caches both and sends them on commissioning, on every wake and on a `/set`.
+(`active_source`). The extension caches both and sends them on commissioning, on every wake and on a `/set`
+(one made while the remote sleeps waits for its next wake: Sets while it sleeps, below).
 It cuts the room to 24 characters, and each text to what fits in one frame (`fitLcd`). On an SR250 the room
 row shows 19 characters. At 20 the 20th letter is cut off, and a 26-character row goes blank (read on an SR250,
 2026-10-03). 21-25 were never tried, so where it goes blank is not known, and `ROOM_MAX` (24) is in that range.
@@ -144,7 +145,7 @@ extension's list ids start at 2 and wrap back to 2 after 0xffff.
 1-0, so 256 colours. **The byte also sets how bright the text is**: about 40 % of a colour (green `#006600`,
 amber `#664d00`, white `#666666`) is dim but readable in a dark room. The remote keeps the last colour it was
 sent while it sleeps; the extension sends it again with every row push anyway, so a remote that lost it gets
-it back on its next wake.
+it back on its next wake. A colour set while it sleeps waits for that wake (Sets while it sleeps, below).
 
 In the extension it is the SR260's `text_color` key (`rgb332` and `rgb332Hex` in `src/devices/remote.ts`):
 `#rrggbb`, `#rgb`, a palette name, `[r, g, b]`, `{r, g, b}`, or the byte itself as a number or decimal string.
@@ -166,6 +167,28 @@ A key press is `0t<seq> sa c4.zr.bb <key> ...`, then `c4.zr.bh <key>` about ever
 
 `0i<seq> c4.ln.dm <icon> "<text>"` shows a pop-up over the rows; the extension's `show_message` key sends it
 and closes it again after `seconds`.
+
+## Sets while it sleeps
+
+A remote sleeps between uses and takes nothing while it does. How long it stays reachable, from the sniffer
+(2026-11-27 and 28, 13:00 to midnight), counting each set the coordinator sent it as answered when the remote's
+`0r` with the same sequence came back:
+
+| Since the remote's last frame to the coordinator | Sets | Answered |
+|---|---|---|
+| under 5 s | 1095 | 1094 |
+| 5-20 s | 16 | 8 |
+| over 20 s | 320 | 5 |
+
+Of the 272 sent after more than 5 minutes of silence, 213 were the text colour (`c4.zr.tc`), 31 the clock of a
+start-up commissioning (`c4.zr.tm`) and 28 the rows (`c4.ln.ri`).
+
+So `room_name`, `active_source`, `set_room_info` and `text_color` go out at once only when the remote sent
+something in the last 20 s (`AWAKE_FOR` in `src/devices/remote.ts`). Otherwise the value is saved and waits:
+the next wake's refresh sends the rows and the colour anyway, and a key press sends them too. A colour the
+remote doesn't take while awake waits the same way instead of failing the set. Menus and pop-up messages still
+go out at once, since one shown minutes later would be wrong, and so does the start-up commissioning, which a
+remote that has just joined needs.
 
 ## Open
 
