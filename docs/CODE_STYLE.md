@@ -120,6 +120,8 @@ GitHub's hosted runners.
 if `package.json`'s version has no GitHub release yet, publishes `v<version>` from the committed `dist/`
 (CONTRIBUTING.md, "Releases"). `.github/workflows/herdsman-canary.yml` runs nightly: our checks against the
 zigbee-herdsman that Zigbee2MQTT `dev` and its newest release pin, opening an issue when they fail.
+`.github/workflows/wiki.yml` (`Wiki: privacy`) runs the privacy check on the wiki, which no pull request reviews: after
+every wiki edit, daily, and by hand, on GitHub's hosted runners.
 
 ### Generated and committed files
 
@@ -137,6 +139,7 @@ npm ci
 npm run check        # lint, typecheck, build, tests: what the node job runs
 npm run format       # fix formatting and import order
 node tools/privacy-check.mjs   # the privacy check (patterns in ~/.config/control4-z2m/private-patterns.txt)
+node tools/privacy-check.mjs --dir ../control4-z2m.wiki --range ..HEAD   # the same on a clone of the wiki
 uvx zizmor@<version> --persona regular --min-severity medium .github/workflows   # version: .github/ci/requirements.txt
 npm run test:z2m     # the built files inside a real Zigbee2MQTT (clones it to the temp dir)
 ```
@@ -176,7 +179,7 @@ npm run test:z2m     # the built files inside a real Zigbee2MQTT (clones it to t
 
 - Every exported function, class and constant gets a `/** … */` comment that says what it is or does,
   in a sentence. Say why when the code alone doesn't: a device quirk, a measured timing, a decision.
-- Name the evidence for a protocol fact (the doc in `docs/research/`, the capture, the test), not a person.
+- Name the evidence for a protocol fact (the research page in the wiki, the capture, the test), not a person.
 - Don't narrate the code line by line, and don't leave commented-out code.
 
 ### Tests
@@ -201,5 +204,7 @@ npm run test:z2m     # the built files inside a real Zigbee2MQTT (clones it to t
 - Plain and precise: short sentences, the facts first, no marketing. British spelling, as in the code
   (`colour`, `behaviour`).
 - Words from `GLOSSARY.md`; a new concept gets an entry there.
-- File names name the subject, not a date. Dates go inside, next to the finding they date.
-- Hardware findings in `docs/research/` say what was tested, on which model and firmware, and how.
+- File and page names name the subject, not a date. Dates go inside, next to the finding they date.
+- User guides, research and plans are wiki pages (CONTRIBUTING.md, "The wiki"); what changes with the code
+  (`GLOSSARY.md`, the ADRs, this file) stays in the repo.
+- Hardware findings in the wiki's research pages say what was tested, on which model and firmware, and how.

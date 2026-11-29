@@ -77,4 +77,38 @@ group("privacy check", () => {
         expect(run(["--text", body]).code).toBe(2);
         fs.rmSync(dir, {recursive: true, force: true});
     });
+
+    it("with --dir checks another checkout (the wiki's clone): its tracked files, and with an empty range start every commit", () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "privacy-wiki-"));
+        const git = (...args: string[]) =>
+            execFileSync("git", ["-c", "user.name=tester", "-c", "user.email=tester@example.com", ...args], {cwd: dir, stdio: "pipe"});
+        git("init", "-q");
+        fs.writeFileSync(path.join(dir, "Home.md"), "a page\n");
+        git("add", "Home.md");
+        git("commit", "-q", "-m", "first, at example-house");
+        fs.writeFileSync(path.join(dir, "Install.md"), "line one\nsecret.host.test\n");
+        fs.writeFileSync(path.join(dir, "untracked.md"), "example-house\n");
+        git("add", "Install.md");
+        git("commit", "-q", "-m", "second");
+        const run = (args: string[]) => {
+            try {
+                return {
+                    code: 0,
+                    out: execFileSync(process.execPath, [TOOL, ...args], {encoding: "utf8", env: {...process.env, PRIVATE_PATTERNS: SAMPLE}, stdio: "pipe"}),
+                };
+            } catch (e) {
+                const err = e as {status: number; stdout: string; stderr: string};
+                return {code: err.status, out: `${err.stdout}${err.stderr}`};
+            }
+        };
+        const files = run(["--dir", dir]);
+        expect(files.code).toBe(1);
+        expect(files.out).toContain("Install.md:2: matches private pattern 1");
+        expect(files.out).not.toContain("untracked.md");
+        expect(files.out).not.toContain("commit");
+        const all = run(["--dir", dir, "--range", "..HEAD"]);
+        expect(all.out).toMatch(/commit [0-9a-f]{7} message:3: matches private pattern 0/);
+        expect(all.out).not.toMatch(/example-house|secret\.host/i);
+        fs.rmSync(dir, {recursive: true, force: true});
+    });
 });

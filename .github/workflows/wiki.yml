@@ -1,0 +1,37 @@
+# The privacy check on the wiki (tools/privacy-check.mjs --dir): its pages, and the messages and authors of every
+# commit in its history. Nothing reviews a wiki edit before it is public, so this runs after each one (gollum), daily
+# in case an event was missed, and by hand. Editors check before they push, too (CONTRIBUTING.md, "The wiki").
+#
+# The wiki is only read, as data: the check runs this repo's own tools/privacy-check.mjs from main. GitHub's hosted
+# runner, since the trigger is an edit rather than a push here.
+name: Wiki
+
+on:
+  gollum:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# each run checks the whole wiki, so a newer edit's run replaces a running one
+concurrency:
+  group: wiki-privacy
+  cancel-in-progress: true
+
+jobs:
+  privacy:
+    name: "Wiki: privacy"
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Clone the wiki
+        run: git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"
+      - name: Privacy check (pages and every commit)
+        env:
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+        run: node tools/privacy-check.mjs --dir "$RUNNER_TEMP/wiki" --range ..HEAD

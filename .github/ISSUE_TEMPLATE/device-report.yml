@@ -1,5 +1,5 @@
 name: Device report
-description: How a Control4 device behaves with control4-z2m (docs/TESTING.md says what to try)
+description: How a Control4 device behaves with control4-z2m (the wiki's Testing a device page says what to try)
 labels: ["needs-triage"]
 body:
   - type: markdown
@@ -36,7 +36,7 @@ body:
     id: checklist
     attributes:
       label: What you tried, and what happened
-      description: Go through the device's checklist in docs/TESTING.md. Note anything that didn't do what it says.
+      description: Go through the device's checklist in the wiki's Testing a device page (https://github.com/home-controls/control4-z2m/wiki/Testing-a-device). Note anything that didn't do what it says.
     validations:
       required: true
   - type: textarea

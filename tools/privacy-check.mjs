@@ -6,11 +6,12 @@
 // pattern is a JavaScript regex literal on its own line (/word/i); lines that
 // start with # are comments.
 //
-//   node tools/privacy-check.mjs [--range <from>..<to>] [--text <file>|-] [--patterns <file>] [--allow-missing]
+//   node tools/privacy-check.mjs [--dir <checkout>] [--range <from>..<to>] [--text <file>|-] [--patterns <file>] [--allow-missing]
 //
 //   (no option)      the tracked files of the working tree
+//   --dir d          another checkout's tracked files (and --range) instead of this repo's: the wiki's clone
 //   --range a..b     also the messages and author emails of the commits in a..b
-//                    (a of all zeros, as on a new branch: b's own commit only)
+//                    (a of all zeros, as on a new branch: b's own commit only; an empty a: every commit up to b)
 //   --text f         only file f (- for stdin): an issue or PR body before it is posted
 //   --patterns f     read the patterns from f
 //   --allow-missing  no patterns is a skip, not a failure (a fork's pull request has no secrets)
@@ -64,8 +65,8 @@ export function describe(where, hit) {
     return `${where}:${hit.line}: matches private pattern ${hit.pattern}`;
 }
 
-function git(args) {
-    const r = spawnSync("git", ["-c", "safe.directory=*", ...args], {cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024});
+function git(root, args) {
+    const r = spawnSync("git", ["-c", "safe.directory=*", ...args], {cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024});
     if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${(r.stderr || r.stdout).trim()}`);
     return r.stdout;
 }
@@ -78,7 +79,7 @@ function loadPatterns(file) {
 }
 
 function main(argv) {
-    const opts = {range: undefined, text: undefined, patterns: undefined, allowMissing: false};
+    const opts = {dir: undefined, range: undefined, text: undefined, patterns: undefined, allowMissing: false};
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         const value = () => {
@@ -86,7 +87,8 @@ function main(argv) {
             if (v === undefined) throw new Error(`${a} needs a value`);
             return v;
         };
-        if (a === "--range") opts.range = value();
+        if (a === "--dir") opts.dir = path.resolve(value());
+        else if (a === "--range") opts.range = value();
         else if (a === "--text") opts.text = value();
         else if (a === "--patterns") opts.patterns = value();
         else if (a === "--allow-missing") opts.allowMissing = true;
@@ -110,23 +112,23 @@ function main(argv) {
         const buf = opts.text === "-" ? fs.readFileSync(0) : fs.readFileSync(opts.text);
         for (const h of hitsInFile(opts.text, buf, patterns)) found.push(describe(opts.text === "-" ? "stdin" : opts.text, h));
     } else {
-        const files = git(["ls-files", "-z"]).split("\0").filter(Boolean);
+        const root = opts.dir ?? ROOT;
+        const files = git(root, ["ls-files", "-z"]).split("\0").filter(Boolean);
         for (const file of files) {
-            const full = path.join(ROOT, file);
+            const full = path.join(root, file);
             if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
             for (const h of hitsInFile(file, fs.readFileSync(full), patterns)) found.push(describe(file, h));
         }
         if (opts.range) {
             const [from, to] = opts.range.split("..");
             if (!to) throw new Error("--range takes <from>..<to>");
-            const commits =
-                /^0+$/.test(from) || !from
-                    ? [git(["rev-parse", to]).trim()]
-                    : git(["rev-list", `${from}..${to}`])
-                          .split("\n")
-                          .filter(Boolean);
+            const commits = /^0+$/.test(from)
+                ? [git(root, ["rev-parse", to]).trim()]
+                : git(root, ["rev-list", from ? `${from}..${to}` : to])
+                      .split("\n")
+                      .filter(Boolean);
             for (const c of commits) {
-                const text = git(["log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B", c]);
+                const text = git(root, ["log", "-1", "--format=%an <%ae>%n%cn <%ce>%n%B", c]);
                 for (const h of hitsIn(text, patterns)) found.push(describe(`commit ${c.slice(0, 7)} message`, h));
             }
         }

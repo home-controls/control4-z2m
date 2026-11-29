@@ -16,6 +16,7 @@ device's model and a neutral name ("a DIM1-Z", "the kitchen keypad") instead.
 - `tools/hooks/pre-push` runs it before a push. Install it once per clone with
   `git config core.hooksPath tools/hooks`. Without the pattern list it says so and lets the push through.
 - Check an issue or PR body before posting it: `node tools/privacy-check.mjs --text body.md`.
+- The wiki is checked after every edit (The wiki, below).
 
 It reports where a hit is and which pattern matched, never the text.
 
@@ -27,7 +28,8 @@ and planned work.
 
 ## Reporting a device
 
-Follow [docs/TESTING.md](docs/TESTING.md): what to do with each device, and what to put in the issue.
+Follow the wiki's [Testing a device](https://github.com/home-controls/control4-z2m/wiki/Testing-a-device): what to
+do with each device, and what to put in the issue.
 
 ## Making a change
 
@@ -48,8 +50,8 @@ npm run canary -- dev   # our checks against the herdsman that Zigbee2MQTT dev p
   bundle fresh, and fails a pull request that changes `dist/` without being a release.
 - **Releases are pull requests of their own** (Releases, below), so several changes ship together and a
   release candidate is tested before the release (ADR 0008).
-- **Tests:** vitest, in `test/`. `test/rig.ts` drives a whole runtime with a fake radio. The README's
-  Development section lists the tools.
+- **Tests:** vitest, in `test/`. `test/rig.ts` drives a whole runtime with a fake radio. Tools, below, lists
+  the scripts in `tools/`.
 - **The Home Assistant contract:** `contract/home-assistant.json` lists what the blueprints and packages in
   [control4-studio](https://github.com/home-controls/control4-studio) can rely on: models, event types, `/set`
   keys, real events. `test/ha-contract.test.ts` writes it, so never edit it by hand.
@@ -65,8 +67,10 @@ npm run canary -- dev   # our checks against the herdsman that Zigbee2MQTT dev p
   commits. CI fails on anything `npm run lint` reports.
 - **Words:** use the terms in [GLOSSARY.md](GLOSSARY.md). A decision that would surprise a reader gets an
   ADR in `docs/adr/`.
-- **Docs:** what a device does on the wire goes in `docs/research/`, plans in `docs/plans/`, how to set
-  something up in `docs/guides/`. File names name the subject, not a date.
+- **Docs:** what a user reads (installing, pairing, the devices, the MQTT API), what a device does on the wire, and
+  plans live in the [wiki](https://github.com/home-controls/control4-z2m/wiki) (The wiki, below). What changes with
+  the code stays here: `README.md`, this file, `GLOSSARY.md`, the ADRs and `docs/CODE_STYLE.md`. Page and file names
+  name the subject, not a date.
 
 A pull request says what changed and why, names the issue it closes, and says how it was checked
 (tests, and on hardware if it touches a device). CI (`.github/workflows/ci.yml`) must pass: `node` (lint,
@@ -75,6 +79,55 @@ audit, and the privacy check). Pushes and pull requests from this repo run on th
 fork's pull request runs on GitHub's hosted runners, so its code never runs on project hardware; so do Dependabot's
 dependency updates (`.github/dependabot.yml`), which leave zigbee-herdsman and its converters pinned. Releases
 (`.github/workflows/release.yml`) run CI and publish on GitHub's hosted runners.
+
+## Tools
+
+Building and testing needs Node.js 20 or later (CI uses 24).
+
+```
+npm run check        # lint + typecheck + build + unit tests
+npm run lint         # the code convention (Biome; docs/CODE_STYLE.md)
+npm run format       # fix formatting and import order
+npm run build        # bundle src/ into dist/
+npm test             # unit tests (vitest)
+npm run typecheck    # tsc --noEmit
+npm run test:z2m     # the built files inside a real Zigbee2MQTT 2.14.2 (clones it to the temp dir)
+npm run canary -- dev   # the checks against the herdsman Zigbee2MQTT dev pins (or `release`)
+```
+
+| Tool | |
+|---|---|
+| `tools/build.mjs` | esbuild bundles into `dist/` (zigbee-herdsman stays external) |
+| `tools/release.mjs rc [patch\|minor\|major] \| final` | cut a release pull request: the next release candidate, or promote the tested one (`npm run release -- …`, Releases, below) |
+| `tools/build-id.mjs [<dir>]` | the build an instance running `dist/`'s two files (or `<dir>`'s) reports in its status |
+| `tools/deploy.mjs [--dry-run]` | push `dist/` to every instance on a site without a restart, **by hand only**, through its Home Assistant (`HA_URL=… HA_TOKEN_FILE=…`): finds the instances from their retained `bridge/info` and file lists, first checks that Home Assistant carries both files unchanged, then saves the converter and the extension on each one in turn, proves the push by the build in its status, sends `republish`, and rolls back and stops when a push isn't proven (the wiki's [Install](https://github.com/home-controls/control4-z2m/wiki/Install#a-build-that-isnt-a-release)) |
+| `tools/z2m-harness.mjs [ref]` | runs `test/z2m-harness/control4.test.ts` inside a Zigbee2MQTT checkout with its own mocks: loading, HA discovery for every family, `/set`, model learning, events, bridge requests |
+| `tools/herdsman-canary.mjs dev\|release` | the herdsman drift canary: installs the zigbee-herdsman and converters that Zigbee2MQTT `dev` or its newest release pins (not saved), runs typecheck, the unit tests and the harness at that ref, then puts the repo's pins back. Nightly in `.github/workflows/herdsman-canary.yml`, where a red opens one issue here per target and pin set and a green closes it |
+| `tools/privacy-check.mjs [--dir d] [--range a..b] [--text f]` | keeps personal details (names, rooms, hostnames, addresses) out of the repo and the wiki: checks the tracked files (of this repo, or of the checkout `--dir` names), and a range's commit messages, or one issue or PR body, against a pattern list the maintainer keeps, the `PRIVATE_PATTERNS` secret in CI or `~/.config/control4-z2m/private-patterns.txt` locally; it reports where and which pattern, never the text. Keep personal details out, above |
+| `tools/import-zha.mjs` | the settings importer (the wiki's [Moving from ZHA](https://github.com/home-controls/control4-z2m/wiki/Moving-from-ZHA)) |
+| `tools/move-c4-settings.mjs` | move devices' saved settings between instances, with both stopped: only for a device whose old instance is down (otherwise the handoff does it) |
+
+Source layout: `src/core` (protocol, transport, link health, fast taps, LEDs, animation engine, store, runtime),
+`src/devices` (one class per family), `src/z2m` (definitions, extension, converter entry points).
+
+## The wiki
+
+The [wiki](https://github.com/home-controls/control4-z2m/wiki) holds the user guides (Install, Pairing, Supported
+devices, MQTT API, …), the testing guide, the research on each device and the plans. It is a git repository of its
+own, `https://github.com/home-controls/control4-z2m.wiki.git`, one Markdown file per page. Only people with push
+access to this repo can edit it, and nothing reviews an edit before it is public, so:
+
+- **Keep personal details out**, as everywhere here. `.github/workflows/wiki.yml` runs the privacy check on the
+  wiki's pages and its commits after every edit, daily and by hand, but by then the edit is public. Before you
+  push from a clone, run it yourself from this repo:
+  `node tools/privacy-check.mjs --dir ../control4-z2m.wiki --range origin/master..HEAD`
+  (`--range ..HEAD` checks every commit). Set the clone's commit identity to your GitHub no-reply address.
+- **Behaviour changes:** a pull request that changes what a page says names the page, and its author edits the page
+  once the pull request merges, saying from which release it applies while that release isn't out yet.
+- **Page names** are the file names with hyphens for spaces (`Supported-devices.md` is "Supported devices"). A
+  hyphen that must show, as in `DIM1-Z`, is written `‐` (U+2010) in the file name, which is what GitHub does for a
+  page made on the web. Link a page as `[Supported devices](Supported-devices)`, and a page here as a full
+  `https://github.com/home-controls/control4-z2m/blob/main/…` URL.
 
 ## Releases
 
@@ -92,7 +145,8 @@ breaking change to the `/set` keys, topics or the Home Assistant contract.
 
 1. **Release candidate.** Its merge publishes a GitHub pre-release, which the latest-release link below
    skips. Install it on real Zigbee2MQTT instances and test it: Control4 Studio's Zigbee2MQTT tab offers
-   release candidates, or copy the files by hand (README, Install). A fix found there is a source-only pull
+   release candidates, or copy the files by hand (the wiki's
+   [Install](https://github.com/home-controls/control4-z2m/wiki/Install#by-hand)). A fix found there is a source-only pull
    request, then the next candidate.
 2. **Release.** Only from its own candidate, and only while `src/` is unchanged since that candidate was
    published, so a release ships exactly the code that was tested; CI refuses anything else

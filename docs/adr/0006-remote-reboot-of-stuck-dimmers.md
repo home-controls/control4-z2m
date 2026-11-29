@@ -38,7 +38,7 @@ The limits are part of the decision, not tuning:
 - The counts live in memory, so a Zigbee2MQTT restart starts them again: a dimmer that stays deaf can get 3 more
   reboots after each restart.
 - The KC120277 and APD120 are rebooted the same way, with the same limits and `auto_reboot` option (#12), by
-  `0i c4.sy.rb` (frame-type survey, `docs/research/kc-apd-sw-capability-map.md`). They answer before restarting, so
+  `0i c4.sy.rb` (frame-type survey; the wiki's [KC120277 / APD120 / SW120277 capability map](https://github.com/home-controls/control4-z2m/wiki/KC120277-APD120-SW120277-capability-map)). They answer before restarting, so
   its APS acknowledgement goes out and no retry reboots them again; the frame still asks for none. They send no device
   announce afterwards, so the extension queues their health read (the reset reason) itself. The SW120277 and the
   KD120 are untested and aren't rebooted.

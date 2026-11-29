@@ -7,6 +7,11 @@ before posting; CI runs it on every push and pull request. A fork's pull request
 there CI skips it: before merging one, run `node tools/privacy-check.mjs --range <base>..<head>`.
 Install the pre-push hook once per clone: `git config core.hooksPath tools/hooks`.
 
+The wiki (`https://github.com/home-controls/control4-z2m.wiki.git`) holds the user guides, the testing guide, the
+device research and the plans. It is public too, and nothing reviews an edit before it goes live: before pushing to
+it, run `node tools/privacy-check.mjs --dir <wiki clone> --range origin/master..HEAD`, and commit as the GitHub
+no-reply address. `.github/workflows/wiki.yml` checks it again after every edit. See CONTRIBUTING.md, "The wiki".
+
 Pull requests are source-only: they don't commit `dist/` (`git checkout origin/main -- dist` after a
 build). Only a release pull request raises `package.json`'s version and commits `dist/` as a fresh build
 (`tools/release-check.mjs`, ADR 0008); its merge publishes `v<version>`, a candidate such as `0.4.2-rc.1`
