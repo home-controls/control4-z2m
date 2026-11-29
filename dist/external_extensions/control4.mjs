@@ -1,4 +1,4 @@
-// control4-z2m 0.4.1 - Zigbee2MQTT external extension
+// control4-z2m 0.4.2-rc.1 - Zigbee2MQTT external extension
 // Generated from src/ by tools/build.mjs - edit the TypeScript, not this file.
 
 
@@ -408,6 +408,13 @@ function hex2(n) {
 function sanitize(text) {
   return String(text ?? "").replace(/[\r\n]/g, " ").replace(/"/g, "");
 }
+function printable(text) {
+  return text.replace(/[^\x20-\x7e\x80-￿]/g, (c) => `\\x${hex2(c.charCodeAt(0))}`);
+}
+function untilNul(text) {
+  const nul = text.indexOf("\0");
+  return nul >= 0 ? text.slice(0, nul) : text;
+}
 var APP_HEADER_PROFILES = [PROFILE_NETWORK, PROFILE_BUTTON, PROFILE_OUTLET].map((p) => [p & 255, p >> 8]);
 function stripAppHeader(data) {
   if (data.length >= 8) {
@@ -418,9 +425,7 @@ function stripAppHeader(data) {
   return data;
 }
 function parseFrame(data) {
-  const raw = stripAppHeader(data).toString("latin1");
-  const nul = raw.indexOf("\0");
-  const text = (nul >= 0 ? raw.slice(0, nul) : raw).trim();
+  const text = untilNul(stripAppHeader(data).toString("latin1")).trim();
   const tokens = tokenize(text);
   const head = tokens[0] ?? "";
   const prefix = head.slice(0, 2);
@@ -501,7 +506,7 @@ function readValue(type, buf, i) {
     const end = i + 1 + len;
     if (end > buf.length) return void 0;
     const raw2 = buf.subarray(i + 1, end);
-    return [type === 66 ? raw2.toString("latin1") : Buffer.from(raw2), end];
+    return [type === 66 ? untilNul(raw2.toString("latin1")) : Buffer.from(raw2), end];
   }
   const size = FIXED_SIZES[type];
   if (size === void 0 || i + size > buf.length) return void 0;
@@ -548,13 +553,25 @@ function ieeeToBytesLE(ieee) {
   const hex = ieee.toLowerCase().replace(/^0x/, "").replace(/[^0-9a-f]/g, "").padStart(16, "0");
   return Buffer.from(hex, "hex").reverse();
 }
-function buildIdentityFrame(coordinatorIeee, tsn, asReadResponse = false) {
-  const eui = ieeeToBytesLE(coordinatorIeee);
-  const parts = [Buffer.from([8, tsn & 255, asReadResponse ? 1 : 10])];
-  const status = asReadResponse ? [0] : [];
-  parts.push(Buffer.from([8, 0, ...status, 33, 0, 0]));
-  parts.push(Buffer.from([9, 0, ...status, 240]), eui);
-  parts.push(Buffer.from([10, 0, ...status, 32, 2]));
+function parseReadAttributes(payload) {
+  const ids = [];
+  for (let i = 0; i + 2 <= payload.length; i += 2) ids.push(payload.readUInt16LE(i));
+  return ids;
+}
+var IDENTITY_ATTRS = [8, 9, 10];
+function buildIdentityFrame(coordinatorIeee, tsn, readAttrs) {
+  const values = /* @__PURE__ */ new Map([
+    [8, Buffer.from([33, 0, 0])],
+    [9, Buffer.concat([Buffer.from([240]), ieeeToBytesLE(coordinatorIeee)])],
+    [10, Buffer.from([32, 2])]
+  ]);
+  const parts = [Buffer.from([8, tsn & 255, readAttrs ? 1 : 10])];
+  for (const id of readAttrs ?? IDENTITY_ATTRS) {
+    const value = values.get(id);
+    const status = readAttrs ? [value ? 0 : 134] : [];
+    parts.push(Buffer.from([id & 255, id >> 8 & 255, ...status]));
+    if (value) parts.push(value);
+  }
   return Buffer.concat(parts);
 }
 function buildZclCommand(tsn, commandId, payload = []) {
@@ -2208,8 +2225,8 @@ var C4Device = class {
   }
   onReply(_frame) {
   }
-  /** The device read the controller identity (0xC25D attributes 8/9/A), which it does after a re-join. */
-  onIdentityRead() {
+  /** The device read attributes from its controller (0xC25D), which an SR260 does as it wakes and after a re-join. */
+  onControllerRead() {
   }
   onOther(frame2) {
     this.log.debug(`Control4 ${this.name}: frame ${frame2.text}`);
@@ -2230,9 +2247,10 @@ var C4Device = class {
   }
   captureReply(frame2) {
     if (this.ctx.now() > this.captureUntil) return;
-    const t = frame2.tokens;
-    const reply = { sequence: frame2.seq, status: t[1], namespace: t[2], data: t.slice(3), raw_text: frame2.text };
-    this.log.warning(`Control4 REPLY ${this.name}: ${frame2.text}`);
+    const t = frame2.tokens.map(printable);
+    const text = printable(frame2.text);
+    const reply = { sequence: frame2.seq, status: t[1], namespace: t[2], data: t.slice(3), raw_text: text };
+    this.log.warning(`Control4 REPLY ${this.name}: ${text}`);
     this.publish({ c4_reply: reply });
   }
   // -- control ----------------------------------------------------------------
@@ -5727,13 +5745,13 @@ var Remote = class extends C4Device {
     } else if (ns === "c4.zr.bb" && this.rowsPending) this.wakeRefresh({ sendTime: false });
   }
   /**
-   * An SR260 reads the controller identity as it wakes, and after a re-join (which it does
+   * An SR260 reads attributes from its controller (0x000C and 0x0001) as it wakes, and after a re-join (which it does
    * on a wake after a few minutes asleep, with no announce): then its screen says
    * "rejoining network" until the clock and rows come again, and it has dropped any open
    * menu. So the read refreshes the screen, inside the wake debounce, unless a refresh is
    * already under way.
    */
-  onIdentityRead() {
+  onControllerRead() {
     if (this.refreshing) return;
     const now = this.ctx.now();
     this.wakeRefresh({ sendTime: true, force: true, wokeAt: now - this.lastWake < WAKE_REFRESH_MIN ? this.lastWake : now });
@@ -6351,7 +6369,7 @@ var Z2io = class extends C4Device {
         return;
       }
       case "c4.sy.fwv":
-        if (v) this.publish({ firmware: v });
+        if (v) this.publish({ firmware: printable(v) });
         return;
     }
   }
@@ -6649,6 +6667,7 @@ var REJOIN_STUCK_WINDOW = 3.5 * 60 * 6e4;
 var REJOIN_REBOOT_DELAY = 3e4;
 var REJOIN_REBOOT_JITTER = 3e4;
 var isCheckinSource = (source) => source === "read_attributes" || source.startsWith("model_report");
+var readSource = (attrs) => attrs.some((id) => IDENTITY_ATTRS.includes(id)) ? "read_attributes" : "read_other_attributes";
 var sleep3 = (ms) => new Promise((resolve) => {
   const t = setTimeout(resolve, ms);
   t.unref?.();
@@ -6989,10 +7008,11 @@ var Runtime = class {
    * The controller identity (coordinator IEEE in attrs 8/9/A on EP2). Sent as
    * Report Attributes on every model check-in - never throttle it: a device
    * whose check-in goes unanswered treats the controller as lost and rejoins.
-   * A check-in reply that isn't delivered is retried (retryIdentity).
+   * A check-in reply that isn't delivered is retried (retryIdentity). With `read`, it is the
+   * Read Attributes Response to the device's own read (buildIdentityFrame).
    */
-  async sendIdentity(ieee, source, readResponseTsn, urgent = true) {
-    const sent = await this.transmitIdentity(ieee, source, readResponseTsn, urgent);
+  async sendIdentity(ieee, source, read, urgent = true) {
+    const sent = await this.transmitIdentity(ieee, source, read, urgent);
     if (!(sent instanceof Error)) return;
     const checkin = isCheckinSource(source);
     this.log.info(
@@ -7008,11 +7028,10 @@ var Runtime = class {
     return void 0;
   }
   /** One identity frame: true when delivered, the error when not delivered, false when not sent for another reason. */
-  async transmitIdentity(ieee, source, readResponseTsn, urgent = true) {
+  async transmitIdentity(ieee, source, read, urgent = true) {
     const coordinator = this.coordinator(source);
     if (!coordinator) return false;
-    const tsn = readResponseTsn ?? this.linkDevice(ieee).tsn;
-    const data = buildIdentityFrame(coordinator, tsn, readResponseTsn !== void 0);
+    const data = buildIdentityFrame(coordinator, read?.tsn ?? this.linkDevice(ieee).tsn, read?.attrs);
     try {
       await this.link.transmit(ieee, () => this.sendRaw(ieee, { profile: PROFILE_NETWORK, cluster: C4_CLUSTER, srcEp: 2, dstEp: 2, data }), urgent);
       this.log.debug(`Control4 identity (${source}) sent to ${ieee}`);
@@ -7083,23 +7102,25 @@ var Runtime = class {
     if (frame2.profile !== PROFILE_NETWORK) return;
     const hdr = parseZclHeader(frame2.data);
     if (!hdr) return;
-    let readResponseTsn;
+    let read;
     if (hdr.commandId === 0) {
-      readResponseTsn = hdr.tsn;
+      read = { tsn: hdr.tsn, attrs: parseReadAttributes(frame2.data.subarray(hdr.offset)) };
     } else if (hdr.commandId === 10) {
       const model = parseReportAttributes(frame2.data.subarray(hdr.offset))?.get(ATTR_MODEL);
       if (typeof model !== "string" || !isValidModel(canonicalModel(modelFromCheckin(model)))) return;
     } else {
       return;
     }
-    void this.sendIdentityTo(frame2.nwk, readResponseTsn);
+    void this.sendIdentityTo(frame2.nwk, read);
   }
-  async sendIdentityTo(nwk, readResponseTsn) {
+  async sendIdentityTo(nwk, read) {
     const transport = this.host.transport;
     const coordinator = this.coordinator(`check-in from ${nwk}`);
     if (!transport || !coordinator) return;
     this.unknownTsn = this.unknownTsn + 1 & 255;
-    const data = buildIdentityFrame(coordinator, readResponseTsn ?? this.unknownTsn, readResponseTsn !== void 0);
+    const data = buildIdentityFrame(coordinator, read?.tsn ?? this.unknownTsn, read?.attrs);
+    const what = read && readSource(read.attrs) !== "read_attributes" ? "a read" : "a check-in";
+    const answer = what === "a read" ? "" : ", with the controller identity";
     try {
       await this.link.transmit(
         `nwk:${nwk}`,
@@ -7107,7 +7128,7 @@ var Runtime = class {
         true
       );
       this.traffic.sent(true);
-      this.log.info(`Control4: answered a check-in from network address ${nwk}, which Zigbee2MQTT does not know yet, with the controller identity`);
+      this.log.info(`Control4: answered ${what} from network address ${nwk}, which Zigbee2MQTT does not know yet${answer}`);
     } catch (error) {
       this.traffic.sent(messageSentOf(error));
       this.log.info(
@@ -7202,8 +7223,9 @@ var Runtime = class {
     if (!hdr) return;
     const payload = frame2.data.subarray(hdr.offset);
     if (hdr.commandId === 0) {
-      void this.sendIdentity(ieee, "read_attributes", hdr.tsn);
-      this.devices.get(ieee)?.onIdentityRead();
+      const attrs2 = parseReadAttributes(payload);
+      void this.sendIdentity(ieee, readSource(attrs2), { tsn: hdr.tsn, attrs: attrs2 });
+      this.devices.get(ieee)?.onControllerRead();
       return;
     }
     let attrs;
@@ -7233,7 +7255,7 @@ var Runtime = class {
       }
     }
     const fw = attrs.get(ATTR_FIRMWARE);
-    if (typeof fw === "string" && fw.trim()) this.host.setFirmware(ieee, fw.trim());
+    if (typeof fw === "string" && fw.trim()) this.host.setFirmware(ieee, printable(fw.trim()));
     const level = attrs.get(ATTR_LEVEL);
     if (source === "network" && typeof level === "number") {
       const dev = this.devices.get(ieee);
@@ -7456,7 +7478,7 @@ var Store = class {
 };
 
 // src/core/version.ts
-var VERSION = true ? "0.4.1" : "dev";
+var VERSION = true ? "0.4.2-rc.1" : "dev";
 
 // src/z2m/global.ts
 var RUNTIME_KEY = "__control4_z2m_runtime__";
