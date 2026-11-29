@@ -21,7 +21,8 @@ the list of files each one covers:
   (`import {a, b} from "./x";`), arrow functions keep their parentheses (`(x) => x`), `import type` for types, `const`
   unless reassigned. Biome sorts imports: Node built-ins, then packages, then relative imports.
 - Biome's recommended rules, with two deliberate exceptions everywhere: hex object keys stay hex (`0x0a: 3`, protocol
-  tables read like the wire) and `String.raw` stays where it was written. Tests may export helpers other tests use.
+  tables read like the wire) and `String.raw` stays where it was written. Tests may export helpers other tests use, and
+  may name a property `then` (a test language can have one).
 - Python: Ruff's formatter (double quotes), and the rule sets `ruff.toml` lists: pycodestyle, Pyflakes, import order,
   pep8-naming, pyupgrade, bugbear, simplify, comprehensions, Ruff's own, Pylint's errors and async pitfalls. Target
   Python 3.12.
@@ -139,10 +140,6 @@ node tools/privacy-check.mjs   # the privacy check (patterns in ~/.config/contro
 uvx zizmor@<version> --persona regular --min-severity medium .github/workflows   # version: .github/ci/requirements.txt
 npm run test:z2m     # the built files inside a real Zigbee2MQTT (clones it to the temp dir)
 ```
-
-### Lint exceptions here
-
-- In tests, a property may be called `then`: the c4_device test language has one (`noThenProperty` off in `test/`).
 
 ### TypeScript
 
