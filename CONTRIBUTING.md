@@ -59,20 +59,21 @@ npm run canary -- dev   # our checks against the herdsman that Zigbee2MQTT dev p
     with `npm run sync-contract -- <tag>`.
   - Bug reports about what a blueprint or package does go to control4-studio; reports about what a device sends
     come here.
-- **Code style:** [docs/CODE_STYLE.md](docs/CODE_STYLE.md): formatting and lint rules (Biome, `biome.json`),
-  TypeScript, where code goes, comments, tests, commits. CI fails on anything `npm run lint` reports.
+- **Code style:** [docs/CODE_STYLE.md](docs/CODE_STYLE.md): formatting and lint rules (Biome, `biome.json`;
+  Ruff, `ruff.toml`; `.editorconfig`), names, CI, and for this repo TypeScript, where code goes, comments, tests,
+  commits. CI fails on anything `npm run lint` reports.
 - **Words:** use the terms in [GLOSSARY.md](GLOSSARY.md). A decision that would surprise a reader gets an
   ADR in `docs/adr/`.
 - **Docs:** what a device does on the wire goes in `docs/research/`, plans in `docs/plans/`, how to set
   something up in `docs/guides/`. File names name the subject, not a date.
 
 A pull request says what changed and why, names the issue it closes, and says how it was checked
-(tests, and on hardware if it touches a device). CI must pass: `check` (lint, typecheck, build, tests, and
-`dist/` left alone or released as a fresh build) and `privacy`. Pushes to this repo run on the project's self-hosted runner; a fork's
-pull request runs on GitHub's hosted runners, so its code never runs on project hardware; so do
-Dependabot's dependency updates (`.github/dependabot.yml`), which leave zigbee-herdsman and its converters
-pinned. Releases run on
-the self-hosted runner too.
+(tests, and on hardware if it touches a device). CI (`.github/workflows/ci.yml`) must pass: `node` (lint,
+typecheck, build, tests, and `dist/` left alone or released as a fresh build) and `repo` (Ruff, the zizmor workflow
+audit, and the privacy check). Pushes and pull requests from this repo run on the project's self-hosted runner; a
+fork's pull request runs on GitHub's hosted runners, so its code never runs on project hardware; so do Dependabot's
+dependency updates (`.github/dependabot.yml`), which leave zigbee-herdsman and its converters pinned. Releases
+(`.github/workflows/release.yml`) run CI and publish on GitHub's hosted runners.
 
 ## Releases
 
@@ -95,10 +96,10 @@ breaking change to the `/set` keys, topics or the Home Assistant contract.
    published, so a release ships exactly the code that was tested; CI refuses anything else
    (`tools/release-check.mjs`). Its notes list every change since the last full release, as the candidate's do.
 
-A merge to `main` that raises the version publishes it: tag `v<version>`, titled "control4-z2m <version>",
-with `control4-z2m.zip`, both `.mjs` files and `SHA256SUMS`. The notes give the build id, a hash of the two
-files that the extension reports in its status next to the version (`tools/build-id.mjs`), and list the
-commits since the last release. Releases before 0.2.0 were named `build-<id>` only. The newest is always at
+A merge to `main` that raises the version publishes it (`.github/workflows/release.yml`, after CI passes):
+tag `v<version>`, titled "control4-z2m <version>", with `control4-z2m.zip`, both `.mjs` files and
+`SHA256SUMS`. The notes give the build id, a hash of the two files that the extension reports in its status
+next to the version (`tools/build-id.mjs`), and list the commits since the last release. Releases before 0.2.0 were named `build-<id>` only. The newest is always at
 `https://github.com/home-controls/control4-z2m/releases/latest/download/control4-z2m.zip`.
 
 ## Issues

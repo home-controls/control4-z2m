@@ -1,5 +1,5 @@
 {
-  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -38,7 +38,14 @@
       },
       "style": {
         "useImportType": "error",
-        "useConst": "error"
+        "useConst": "error",
+        "useFilenamingConvention": {
+          "level": "error",
+          "options": {
+            "filenameCases": ["kebab-case", "export"],
+            "requireAscii": true
+          }
+        }
       }
     }
   },
@@ -52,12 +59,12 @@
   },
   "overrides": [
     {
-      "includes": ["test/**"],
+      "includes": ["**/test/**", "**/tests/**"],
       "linter": {
         "rules": {
           "suspicious": {
-            "noThenProperty": "off",
-            "noExportsInTest": "off"
+            "noExportsInTest": "off",
+            "noThenProperty": "off"
           }
         }
       }
