@@ -26,9 +26,12 @@ const set = async (ieee: string, key: string, value: unknown) => {
     await tick(100);
     return p;
 };
+/** A frame from the remote (a reply to nothing): sets reach it for the next 20 s. */
+const hear = (ieee: string) => rig.ascii(ieee, "0r0000 000");
 
 describe("SR250 LCD rows", () => {
     it("defaults the room and sends rows in one frame", async () => {
+        hear(R250);
         expect(rig.last(R250)).toMatchObject({room_name: "Home", active_source: ""});
         await set(R250, "room_name", "Kitchen");
         expect(rig.cmds().at(-1)).toBe('c4.ln.ri "Kitchen" ""');
@@ -218,6 +221,7 @@ describe("SR250 keys and menus", () => {
 describe("LCD text length", () => {
     it("shortens room / source / message / title to fit one frame", async () => {
         const long = "A very long now playing title from some album - with a remix name (2024 remaster)";
+        hear(R250);
         await set(R250, "set_room_info", {room: "The Upstairs Family Room Over The Garage", source: long});
         await set(R250, "display_message", long);
         await set(R250, "show_list", {title: long, items: "One|Two"});
@@ -237,12 +241,14 @@ describe("SR260 text colour", () => {
         expect(rgb332([0, 0, 255])).toBe(0x03);
         expect(rgb332({r: 176, g: 208, b: 224})).toBe(0xbb);
         expect(rgb332("")).toBeUndefined();
+        hear(R260);
         const from = rig.transport.sent.length;
         await set(R260, "text_color", "#ff0000");
         expect(rig.cmds(from)).toEqual(["c4.zr.tc e0"]);
     });
 
     it("re-applies the colour after the rows", async () => {
+        hear(R260);
         await set(R260, "text_color", "#00ff00");
         const from = rig.transport.sent.length;
         await set(R260, "room_name", "Den");
@@ -269,6 +275,7 @@ describe("SR260 text colour", () => {
     });
 
     it("keeps the saved colour when the input isn't a colour", async () => {
+        hear(R260);
         await set(R260, "text_color", "#ff0000");
         const bad = rig.runtime.set(R260, "text_color", "#ff000", {message: {}}).catch((e: Error) => e);
         await tick(100);
@@ -291,6 +298,7 @@ describe("SR260 text colour", () => {
     });
 
     it("doesn't count delivered rows as undelivered when only the colour fails", async () => {
+        hear(R260);
         await set(R260, "text_color", "#00ff00");
         rig.transport.failWith = (f) =>
             f.data.toString("latin1").includes("c4.zr.tc") ? Object.assign(new Error("asleep"), {name: "DeliveryError"}) : undefined;
@@ -300,6 +308,68 @@ describe("SR260 text colour", () => {
         rig.ascii(R260, "0t0001 sa c4.zr.bb 10 0000 0000 00000000");
         await tick(1_000);
         expect(rig.cmds(from).filter((c) => c.startsWith("c4.ln.ri"))).toEqual([]);
+    });
+});
+
+describe("a sleeping remote", () => {
+    // Past the start-up commissioning, with nothing heard from either remote.
+    beforeEach(() => tick(60_000));
+    const asleep = () => Object.assign(new Error("delivery failed (status 0x66)"), {name: "DeliveryError"});
+    const keyPress = (ieee: string) => rig.ascii(ieee, "0t0001 sa c4.zr.bb 10 0000 0000 00000000");
+    const noBattery = (cmds: string[]) => cmds.filter((c) => !c.startsWith("c4.zr.bl"));
+
+    it("holds rows set while it sleeps and sends them with its next wake", async () => {
+        const from = rig.transport.sent.length;
+        expect(await set(R250, "room_name", "Porch")).toEqual({room_name: "Porch"});
+        expect(await set(R250, "set_room_info", {source: "Radio"})).toEqual({room_name: "Porch", active_source: "Radio"});
+        expect(rig.cmds(from)).toEqual([]);
+        rig.ascii(R250, "0t0001 sa c4.zr.mot");
+        await tick(1_000);
+        expect(noBattery(rig.cmds(from))).toEqual([expect.stringMatching(/^c4.zr.tm /), 'c4.ln.ri "Porch" "Radio"']);
+    });
+
+    it("holds an SR260's text colour while it sleeps and sends it on the next key press", async () => {
+        const from = rig.transport.sent.length;
+        expect(await set(R260, "text_color", "#ff0000")).toEqual({text_color: "#ff0000"});
+        expect(rig.cmds(from)).toEqual([]);
+        keyPress(R260);
+        await tick(1_000);
+        expect(noBattery(rig.cmds(from))).toEqual(['c4.ln.ri "Home" ""', "c4.zr.tc e0"]);
+    });
+
+    it("sends at once within 20 s of hearing from the remote, and holds after that", async () => {
+        hear(R260);
+        await tick(15_000);
+        let from = rig.transport.sent.length;
+        await set(R260, "text_color", "#00ff00");
+        await set(R260, "active_source", "Radio");
+        expect(rig.cmds(from)).toEqual(["c4.zr.tc 1c", 'c4.ln.ri "Home" "Radio"', "c4.zr.tc 1c"]);
+        await tick(5_000); // 20 s since it was heard
+        from = rig.transport.sent.length;
+        await set(R260, "text_color", "#ff0000");
+        await set(R260, "active_source", "TV");
+        expect(rig.cmds(from)).toEqual([]);
+    });
+
+    it("keeps a colour the awake remote didn't take for its next wake, without failing the set", async () => {
+        hear(R260);
+        rig.transport.failWith = asleep;
+        expect(await set(R260, "text_color", "#ff0000")).toEqual({text_color: "#ff0000"});
+        rig.transport.failWith = undefined;
+        await tick(30_000);
+        const from = rig.transport.sent.length;
+        keyPress(R260);
+        await tick(1_000);
+        expect(noBattery(rig.cmds(from))).toEqual(['c4.ln.ri "Home" ""', "c4.zr.tc e0"]);
+    });
+
+    it("still commissions a remote it hasn't heard from", async () => {
+        rig.stop();
+        rig = new Rig();
+        rig.add(R250, "C4-SR250B", {type: "EndDevice"});
+        rig.start();
+        await tick(20_000);
+        expect(rig.cmds()).toContain('c4.ln.ri "Home" ""');
     });
 });
 
