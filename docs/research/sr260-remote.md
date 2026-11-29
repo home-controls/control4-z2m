@@ -145,7 +145,7 @@ extension's list ids start at 2 and wrap back to 2 after 0xffff.
 1-0, so 256 colours. **The byte also sets how bright the text is**: about 40 % of a colour (green `#006600`,
 amber `#664d00`, white `#666666`) is dim but readable in a dark room. The remote keeps the last colour it was
 sent while it sleeps; the extension sends it again with every row push anyway, so a remote that lost it gets
-it back on its next wake. A colour set while it sleeps waits for that wake (Sets while it sleeps, below).
+it back on its next wake.
 
 In the extension it is the SR260's `text_color` key (`rgb332` and `rgb332Hex` in `src/devices/remote.ts`):
 `#rrggbb`, `#rgb`, a palette name, `[r, g, b]`, `{r, g, b}`, or the byte itself as a number or decimal string.
@@ -153,9 +153,9 @@ Anything else is refused and the saved colour kept. Empty stops sending it, and 
 colour it had. The state shows the `#rrggbb` the byte gives (`#006600` comes back as `#006d00`), so compare
 colours as bytes. control4-studio's `blueprints/c4_sr260_screen.yaml` does, and sends only when the byte changes.
 
-A `text_color` set while the remote is asleep isn't delivered (Zigbee2MQTT logs `delivery failed (status 0xc20)`
-after the retries): 94 of them on 2026-11-27 and 28, about every 20 minutes in the evening. The remote gets the
-colour on its next wake anyway, from the wake refresh.
+Up to 0.4.2 a `text_color` set while the remote slept wasn't delivered (Zigbee2MQTT logged `delivery failed
+(status 0xc20)`): 94 of them on 2026-11-27 and 28, about every 20 minutes in the evening. Such a set now waits
+for the next wake, whose refresh sends the colour anyway (Sets while it sleeps, below).
 
 ## Keys
 
@@ -201,5 +201,3 @@ remote that has just joined needs.
 - Why the remote re-joins about once in ten wakes. Answering `0x000C` and `0x0001` as unsupported doesn't stop it
   (Re-joins, above). Still to try: answering them with the channel and a timer (600), and what it scans for: the
   sniffer can't see how the remote rates its parent's signal.
-- Whether `text_color` (and other sets) should wait for the next wake instead of being sent to a sleeping remote,
-  which only fails and adds retries.
