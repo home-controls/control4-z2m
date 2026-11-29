@@ -1,4 +1,4 @@
-// control4-z2m 0.4.2 - Zigbee2MQTT external extension
+// control4-z2m 0.4.3-rc.1 - Zigbee2MQTT external extension
 // Generated from src/ by tools/build.mjs - edit the TypeScript, not this file.
 
 
@@ -559,12 +559,22 @@ function parseReadAttributes(payload) {
   return ids;
 }
 var IDENTITY_ATTRS = [8, 9, 10];
-function buildIdentityFrame(coordinatorIeee, tsn, readAttrs) {
+var ATTR_CHANNEL = 12;
+var ATTR_TIMER = 1;
+var TIMER_VALUE = 600;
+function isZigbeeChannel(channel) {
+  return Number.isInteger(channel) && channel >= 11 && channel <= 26;
+}
+function buildIdentityFrame(coordinatorIeee, tsn, readAttrs, channel) {
   const values = /* @__PURE__ */ new Map([
     [8, Buffer.from([33, 0, 0])],
     [9, Buffer.concat([Buffer.from([240]), ieeeToBytesLE(coordinatorIeee)])],
     [10, Buffer.from([32, 2])]
   ]);
+  if (readAttrs) {
+    values.set(ATTR_TIMER, Buffer.from([33, TIMER_VALUE & 255, TIMER_VALUE >> 8]));
+    if (isZigbeeChannel(channel)) values.set(ATTR_CHANNEL, Buffer.from([32, channel]));
+  }
   const parts = [Buffer.from([8, tsn & 255, readAttrs ? 1 : 10])];
   for (const id of readAttrs ?? IDENTITY_ATTRS) {
     const value = values.get(id);
@@ -5558,6 +5568,7 @@ var DEFAULT_ROOM = "Home";
 var LOCALE = "en_US";
 var WAKE_REFRESH_MIN = 5e3;
 var WAKE_TRIES = [0, 1500, 4e3, 8e3];
+var AWAKE_FOR = 2e4;
 var DIAG_POLL = 30 * 6e4;
 var PAGE_SIZE = 5;
 var GI_MAX_FRAME = 70;
@@ -5594,7 +5605,8 @@ var Remote = class extends C4Device {
   titleIcon = 129;
   menu;
   listId = 0;
-  rowsPending = false;
+  /** Rows (and an SR260's text colour) the remote hasn't got: its next key press refreshes the screen too. */
+  screenPending = false;
   lastRefresh = Number.NEGATIVE_INFINITY;
   refreshing = false;
   lastWake = Number.NEGATIVE_INFINITY;
@@ -5620,16 +5632,31 @@ var Remote = class extends C4Device {
     const src = fitLcd((s) => `0s${SEQ0} c4.ln.ri "${r}" "${s}"`, sanitize(source));
     await this.set(`c4.ln.ri "${r}" "${src}"`);
   }
+  /** Whether the remote sent us anything in the last AWAKE_FOR: if not, it is asleep and a set can't reach it. */
+  awake() {
+    const since = this.ctx.link.sinceUnicast(this.ieee, this.ctx.now());
+    return since !== void 0 && since < AWAKE_FOR;
+  }
+  /**
+   * True when the remote is asleep: `what` (a /set's change to its screen) then waits for its next
+   * wake, whose refresh sends the rows and colour anyway, instead of a send that only fails.
+   */
+  holdForWake(what) {
+    if (this.awake()) return false;
+    this.screenPending = true;
+    this.log.debug(`Control4 ${this.name}: ${what} held for the remote's next wake (nothing heard from it for ${AWAKE_FOR / 1e3} s)`);
+    return true;
+  }
   /** Push the cached rows; false when the remote did not take it (re-sent on wake). */
   async pushRoomInfo() {
     try {
       await this.sendRoomInfo(this.room(), this.source());
     } catch (error) {
-      this.rowsPending = true;
+      this.screenPending = true;
       this.log.warning(`Control4 ${this.name}: LCD rows undelivered (${error.message}) - will re-send when the remote wakes`);
       return false;
     }
-    this.rowsPending = false;
+    this.screenPending = false;
     return true;
   }
   async sendTime() {
@@ -5658,7 +5685,7 @@ var Remote = class extends C4Device {
         await this.sendLocale();
         await this.sleep(400);
         await this.sendRoomInfo(this.room(), this.source());
-        this.rowsPending = false;
+        this.screenPending = false;
         this.log.info(`Control4 ${this.name}: commissioned (identity, clock, locale, room '${this.room()}') [${attempt + 1}/4]`);
         if (attempt === 0) {
           await this.sleep(400);
@@ -5742,7 +5769,7 @@ var Remote = class extends C4Device {
     if (ns === "c4.zr.mot") {
       this.lastWake = this.ctx.now();
       this.wakeRefresh({ sendTime: true });
-    } else if (ns === "c4.zr.bb" && this.rowsPending) this.wakeRefresh({ sendTime: false });
+    } else if (ns === "c4.zr.bb" && this.screenPending) this.wakeRefresh({ sendTime: false });
   }
   /**
    * An SR260 reads attributes from its controller (0x000C and 0x0001) as it wakes, and after a re-join (which it does
@@ -5969,13 +5996,13 @@ var Remote = class extends C4Device {
       case "active_source": {
         const text = value === null || value === void 0 ? "" : String(value);
         this.saveSetting(key, text);
-        await this.pushRoomInfo();
+        if (!this.holdForWake("LCD rows")) await this.pushRoomInfo();
         return { [key]: key === "room_name" ? this.room() : text };
       }
       case "set_room_info": {
         if (obj.room !== void 0) this.saveSetting("room_name", String(obj.room));
         if (obj.source !== void 0) this.saveSetting("active_source", String(obj.source));
-        await this.pushRoomInfo();
+        if (!this.holdForWake("LCD rows")) await this.pushRoomInfo();
         return { room_name: this.room(), active_source: this.source() };
       }
       case "show_list":
@@ -6073,11 +6100,21 @@ var Sr260 = class extends Remote {
     const color = this.setting("text_color_byte");
     if (typeof color === "number") await this.trySet(`c4.zr.tc ${hex2(color)}`);
   }
+  /** The text colour now; one the remote didn't take waits for its next wake like the rows. */
+  async sendColour(byte2) {
+    try {
+      await this.set(`c4.zr.tc ${hex2(byte2)}`);
+    } catch (error) {
+      if (!isDeliveryFailure(error)) throw error;
+      this.screenPending = true;
+      this.log.warning(`Control4 ${this.name}: text colour undelivered (${error.message}) - will re-send when the remote wakes`);
+    }
+  }
   async setValue(key, value, meta) {
     if (key === "text_color") {
       const byte2 = rgb332(value);
       this.saveSetting("text_color_byte", byte2);
-      if (byte2 !== void 0) await this.set(`c4.zr.tc ${hex2(byte2)}`);
+      if (byte2 !== void 0 && !this.holdForWake("text colour")) await this.sendColour(byte2);
       return { text_color: byte2 === void 0 ? "" : rgb332Hex(byte2) };
     }
     if (key === "show_message") {
@@ -7027,11 +7064,16 @@ var Runtime = class {
     this.log.debug(`Control4 identity (${source}): coordinator IEEE not known yet - skipped`);
     return void 0;
   }
+  /** The identity report, or the answer to a device's read: 0x000C gets the network's channel when the host knows it. */
+  identityFrame(coordinator, tsn, read) {
+    const channel = read?.attrs.includes(ATTR_CHANNEL) ? this.host.networkChannel?.() : void 0;
+    return buildIdentityFrame(coordinator, tsn, read?.attrs, channel);
+  }
   /** One identity frame: true when delivered, the error when not delivered, false when not sent for another reason. */
   async transmitIdentity(ieee, source, read, urgent = true) {
     const coordinator = this.coordinator(source);
     if (!coordinator) return false;
-    const data = buildIdentityFrame(coordinator, read?.tsn ?? this.linkDevice(ieee).tsn, read?.attrs);
+    const data = this.identityFrame(coordinator, read?.tsn ?? this.linkDevice(ieee).tsn, read);
     try {
       await this.link.transmit(ieee, () => this.sendRaw(ieee, { profile: PROFILE_NETWORK, cluster: C4_CLUSTER, srcEp: 2, dstEp: 2, data }), urgent);
       this.log.debug(`Control4 identity (${source}) sent to ${ieee}`);
@@ -7118,7 +7160,7 @@ var Runtime = class {
     const coordinator = this.coordinator(`check-in from ${nwk}`);
     if (!transport || !coordinator) return;
     this.unknownTsn = this.unknownTsn + 1 & 255;
-    const data = buildIdentityFrame(coordinator, read?.tsn ?? this.unknownTsn, read?.attrs);
+    const data = this.identityFrame(coordinator, read?.tsn ?? this.unknownTsn, read);
     const what = read && readSource(read.attrs) !== "read_attributes" ? "a read" : "a check-in";
     const answer = what === "a read" ? "" : ", with the controller identity";
     try {
@@ -7478,7 +7520,7 @@ var Store = class {
 };
 
 // src/core/version.ts
-var VERSION = true ? "0.4.2" : "dev";
+var VERSION = true ? "0.4.3-rc.1" : "dev";
 
 // src/z2m/global.ts
 var RUNTIME_KEY = "__control4_z2m_runtime__";
@@ -7660,9 +7702,14 @@ var Control4Extension = class {
   addresses = /* @__PURE__ */ new Map();
   /** Network addresses a Control4 frame came from that Zigbee2MQTT didn't know (logged once each). */
   unknownSenders = /* @__PURE__ */ new Set();
+  /** The network's Zigbee channel, once herdsman has told it: an SR260 reads it from its controller. */
+  channel;
+  channelLookup;
+  channelUnknownLogged = false;
   async start() {
     this.log = wrapZ2mLogger(this.logger);
     this.controller = this.zigbee.zhController;
+    this.lookUpChannel();
     const adapter = this.controller?.adapter;
     let transport;
     if (EmberTransport.supports(adapter)) {
@@ -7874,12 +7921,37 @@ var Control4Extension = class {
       );
     }
   }
+  /**
+   * Ask herdsman for the network's channel, one lookup at a time. Herdsman caches its network
+   * parameters once the network is up, so this answers at once. Until it does, the runtime
+   * answers a read of the channel as unsupported: a wrong channel could send a remote looking
+   * for its network elsewhere.
+   */
+  lookUpChannel() {
+    if (this.channelLookup) return;
+    this.channelLookup = Promise.resolve().then(() => this.controller?.getNetworkParameters?.()).then((params) => {
+      if (!isZigbeeChannel(params?.channel)) throw new Error(`herdsman gave channel ${params?.channel}`);
+      this.channel = params.channel;
+      this.log.debug(`Control4: the network is on Zigbee channel ${params.channel}`);
+    }).catch((error) => {
+      const message = `Control4: the network's Zigbee channel is not known (${error}) - a remote's read of it is answered as unsupported until it is`;
+      if (this.channelUnknownLogged) this.log.debug(message);
+      else this.log.info(message);
+      this.channelUnknownLogged = true;
+    }).finally(() => {
+      this.channelLookup = void 0;
+    });
+  }
   makeHost(transport, store) {
     return {
       log: this.log,
       store,
       transport,
       coordinatorIeee: () => this.controller?.getDevicesByType?.("Coordinator")?.[0]?.ieeeAddr,
+      networkChannel: () => {
+        if (this.channel === void 0) this.lookUpChannel();
+        return this.channel;
+      },
       deviceInfo: (ieee) => {
         const zh = this.zhDevice(ieee);
         return zh ? { nwk: zh.networkAddress, type: zh.type, modelID: zh.modelID } : void 0;
