@@ -426,6 +426,98 @@ describe("SR260", () => {
         expect(rig.last(R260).battery).toBe(0x3a);
     });
 });
+describe("list tags", () => {
+    /** The page key `key` on `ieee`, then the list it re-sent. */
+    const page = async (ieee: string, key: string) => {
+        rig.ascii(ieee, `0t0101 sa c4.zr.bb ${key} 0000 0000 00000000`);
+        await tick(200);
+        return rig
+            .texts()
+            .filter((t) => t.includes("c4.ln.sl"))
+            .at(-1);
+    };
+
+    it("gives a list's tag back on its pick", async () => {
+        await set(R250, "show_list", {title: "Watch", items: ["YouTube", "Netflix"], tag: "menu_2"});
+        rig.ascii(R250, "0t0001 sa c4.ln.is 0002 0001");
+        await tick(100);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_select", item: "Netflix", title: "Watch", tag: "menu_2"});
+        expect(rig.published.find((p) => p.payload.action === "menu_select")?.payload.action_tag).toBe("menu_2");
+    });
+
+    it("gives a list's tag back on its cancel", async () => {
+        await set(R260, "show_list", {title: "Lamp", items: ["Off", "50%", "100%"], tag: "levels:light.lamp"});
+        rig.ascii(R260, "0t0001 sa c4.ln.cn 0002 0000");
+        await tick(100);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_cancel", title: "Lamp", tag: "levels:light.lamp"});
+    });
+
+    it("keeps the tag through a page turn, on the list id the page went out with", async () => {
+        await set(R250, "show_list", {title: "T", items: Array.from({length: 12}, (_, i) => `i${i}`), tag: "menu_3"});
+        expect(await page(R250, "0a")).toMatch(/ c4\.ln\.sl 0003 000c 0005 /);
+        rig.ascii(R250, "0t0001 sa c4.ln.is 0003 0007");
+        await tick(100);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_select", list_id: 3, item: "i7", tag: "menu_3"});
+    });
+
+    it("keeps the tag on an SR260 list with glyphs through a page turn", async () => {
+        await set(R260, "show_list", {title: "[a6]Settings", items: Array.from({length: 8}, (_, i) => `[b1]i${i}`), tag: "settings"});
+        expect(await page(R260, "0a")).toMatch(/ c4\.ln\.sl 0003 0008 0005 /);
+        rig.ascii(R260, "0t0001 sa c4.ln.cn 0003 0005");
+        await tick(100);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_cancel", title: "Settings", tag: "settings"});
+    });
+
+    it("leaves up a sub-menu shown while a pick's rows are going out, and gives its tag back", async () => {
+        await set(R260, "show_list", {title: "Lights", items: ["Lamp", "Ceiling"], tag: "menu_2"});
+        rig.transport.latency = 150;
+        const from = rig.transport.sent.length;
+        rig.ascii(R260, "0t0001 sa c4.ln.is 0002 0000");
+        const shown = rig.runtime.set(R260, "show_list", {title: "Lamp", items: ["Off", "50%", "100%"], tag: "levels:light.lamp"}, {message: {}});
+        await tick(2_000);
+        await shown;
+        expect(rig.cmds(from).map((c) => c.split(" ")[0])).toEqual(["c4.ln.ri", "c4.ln.sl"]);
+        rig.ascii(R260, "0t0002 sa c4.ln.is 0003 0001");
+        await tick(1_000);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_select", item: "50%", title: "Lamp", tag: "levels:light.lamp"});
+        expect(rig.cmds().at(-1)).toBe("c4.ln.le");
+    });
+
+    it("sends an empty tag for a list shown without one", async () => {
+        await set(R250, "show_list", {title: "Watch", items: ["YouTube", "Netflix"]});
+        rig.ascii(R250, "0t0001 sa c4.ln.is 0002 0000");
+        await tick(100);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_select", item: "YouTube", tag: ""});
+        await set(R250, "show_list", {title: "Watch", items: ["YouTube", "Netflix"]});
+        rig.ascii(R250, "0t0002 sa c4.ln.cn 0003 0000");
+        await tick(100);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_cancel", title: "Watch", tag: ""});
+    });
+
+    it("sends an empty tag for a pick or cancel from a list that is no longer up", async () => {
+        await set(R260, "show_list", {title: "Scenes", items: ["Movie", "Dinner"], tag: "menu_1"});
+        await set(R260, "show_list", {title: "Watch", items: ["YouTube", "Netflix"], tag: "menu_2"});
+        rig.ascii(R260, "0t0001 sa c4.ln.is 0002 0001");
+        await tick(100);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_select", list_id: 2, item: null, title: "", tag: ""});
+        await set(R260, "show_list", {title: "Scenes", items: ["Movie", "Dinner"], tag: "menu_1"});
+        await set(R260, "show_list", {title: "Watch", items: ["YouTube", "Netflix"], tag: "menu_2"});
+        rig.ascii(R260, "0t0002 sa c4.ln.cn 0004 0000");
+        await tick(100);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_cancel", list_id: 4, title: "", tag: ""});
+    });
+
+    it("takes a number as a tag's text and refuses an object, keeping the open list", async () => {
+        await set(R250, "show_list", {title: "Watch", items: ["YouTube"], tag: 7});
+        const sent = rig.transport.sent.length;
+        await expect(rig.runtime.set(R250, "show_list", {title: "Other", items: ["A"], tag: {id: 1}}, {message: {}})).rejects.toThrow(/tag must be a string/);
+        expect(rig.transport.sent.length).toBe(sent);
+        rig.ascii(R250, "0t0001 sa c4.ln.is 0002 0000");
+        await tick(100);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_select", item: "YouTube", tag: "7"});
+    });
+});
+
 describe("list ids", () => {
     it("never uses list 0001 (an SR260 draws it as a heading, not a menu), and wraps past it", async () => {
         await set(R260, "show_list", {title: "Watch", items: "A|B"});
@@ -463,6 +555,19 @@ describe("screen after a wake or re-join", () => {
         const cmds = sent260(from);
         expect(cmds.map((c) => c.split(" ")[0])).toEqual(["c4.zr.tm", "c4.ln.ri", "c4.ln.sl"]);
         expect(cmds.at(-1)).toBe(sl);
+    });
+
+    it("keeps a list's tag through the re-show after a wake", async () => {
+        await set(R260, "show_list", {title: "Watch", items: "YouTube|Netflix", tag: "menu_2"});
+        const list = rig.cmds().at(-1)?.split(" ")[1];
+        await tick(10_000);
+        const from = rig.transport.sent.length;
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(1_000);
+        expect(sent260(from).at(-1)).toMatch(new RegExp(`^c4\\.ln\\.sl ${list} `));
+        rig.ascii(R260, `0t0002 sa c4.ln.is ${list} 0001`);
+        await tick(100);
+        expect(rig.events.at(-1)).toMatchObject({action: "menu_select", item: "Netflix", tag: "menu_2"});
     });
 
     it("does not re-show a menu that was picked while the refresh was sending the rows", async () => {

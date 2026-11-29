@@ -1846,6 +1846,14 @@
       ]
     }
   },
+  "setFields": {
+    "show_list": [
+      "title",
+      "items",
+      "selected_index",
+      "tag"
+    ]
+  },
   "problems": [
     "no_radio",
     "interview_hook",
@@ -2932,7 +2940,8 @@
             "list_id": 2,
             "selected_index": 2,
             "item": null,
-            "title": ""
+            "title": "",
+            "tag": ""
           }
         ]
       },
@@ -2948,7 +2957,8 @@
             "command": "menu_cancel",
             "list_id": 2,
             "selected_index": 0,
-            "title": ""
+            "title": "",
+            "tag": ""
           }
         ]
       }
@@ -2999,7 +3009,8 @@
             "list_id": 2,
             "selected_index": 2,
             "item": null,
-            "title": ""
+            "title": "",
+            "tag": ""
           }
         ]
       },
@@ -3015,7 +3026,8 @@
             "command": "menu_cancel",
             "list_id": 2,
             "selected_index": 0,
-            "title": ""
+            "title": "",
+            "tag": ""
           }
         ]
       }
@@ -3045,7 +3057,167 @@
             "list_id": 2,
             "selected_index": 1,
             "item": "Dinner",
-            "title": "Scenes"
+            "title": "Scenes",
+            "tag": ""
+          }
+        ]
+      }
+    ],
+    "sr260_tagged_menu_and_sub_menu": [
+      {
+        "ieee": "0x000fff00000000e2",
+        "showList": {
+          "title": "Lights",
+          "items": [
+            "Lamp",
+            "Ceiling"
+          ],
+          "tag": "menu_2"
+        },
+        "published": []
+      },
+      {
+        "ieee": "0x000fff00000000e2",
+        "frame": "0t0001 sa c4.ln.is 0002 0000",
+        "published": [
+          {
+            "ieee": "0x000fff00000000e2",
+            "device": "dev1",
+            "model": "C4-SR260",
+            "action": "menu_select",
+            "command": "menu_select",
+            "list_id": 2,
+            "selected_index": 0,
+            "item": "Lamp",
+            "title": "Lights",
+            "tag": "menu_2"
+          }
+        ]
+      },
+      {
+        "ieee": "0x000fff00000000e2",
+        "showList": {
+          "title": "Lamp",
+          "items": [
+            "Off",
+            "50%",
+            "100%"
+          ],
+          "tag": "levels:light.lamp"
+        },
+        "published": []
+      },
+      {
+        "ieee": "0x000fff00000000e2",
+        "frame": "0t0002 sa c4.ln.is 0003 0001",
+        "published": [
+          {
+            "ieee": "0x000fff00000000e2",
+            "device": "dev1",
+            "model": "C4-SR260",
+            "action": "menu_select",
+            "command": "menu_select",
+            "list_id": 3,
+            "selected_index": 1,
+            "item": "50%",
+            "title": "Lamp",
+            "tag": "levels:light.lamp"
+          }
+        ]
+      }
+    ],
+    "sr250_tagged_menu_page_and_cancel": [
+      {
+        "ieee": "0x000fff00000000e1",
+        "showList": {
+          "title": "Scenes",
+          "items": [
+            "One",
+            "Two",
+            "Three",
+            "Four",
+            "Five",
+            "Six",
+            "Seven"
+          ],
+          "tag": "menu_1"
+        },
+        "published": []
+      },
+      {
+        "ieee": "0x000fff00000000e1",
+        "frame": "0t0001 sa c4.zr.bb 0a 0000 0000 00000000",
+        "published": [
+          {
+            "ieee": "0x000fff00000000e1",
+            "device": "dev0",
+            "model": "C4-SR250B",
+            "action": "page_down_press",
+            "button": "page_down",
+            "gesture": "press",
+            "command": "remote_button_short_press",
+            "button_id": 10
+          }
+        ]
+      },
+      {
+        "ieee": "0x000fff00000000e1",
+        "frame": "0t0002 sa c4.ln.cn 0003 0005",
+        "published": [
+          {
+            "ieee": "0x000fff00000000e1",
+            "device": "dev0",
+            "model": "C4-SR250B",
+            "action": "menu_cancel",
+            "command": "menu_cancel",
+            "list_id": 3,
+            "selected_index": 5,
+            "title": "Scenes",
+            "tag": "menu_1"
+          }
+        ]
+      }
+    ],
+    "sr260_pick_from_replaced_list": [
+      {
+        "ieee": "0x000fff00000000e2",
+        "showList": {
+          "title": "Scenes",
+          "items": [
+            "Movie",
+            "Dinner"
+          ],
+          "tag": "menu_1"
+        },
+        "published": []
+      },
+      {
+        "ieee": "0x000fff00000000e2",
+        "showList": {
+          "title": "Watch",
+          "items": [
+            "YouTube",
+            "Netflix"
+          ],
+          "tag": "menu_2"
+        },
+        "published": []
+      },
+      {
+        "ieee": "0x000fff00000000e2",
+        "frame": "0t0001 sa c4.ln.is 0002 0001",
+        "published": [
+          {
+            "ieee": "0x000fff00000000e2",
+            "device": "dev1",
+            "model": "C4-SR260",
+            "action": "menu_select",
+            "command": "menu_select",
+            "list_id": 2,
+            "selected_index": 1,
+            "item": null,
+            "title": "",
+            "tag": ""
           }
         ]
       }

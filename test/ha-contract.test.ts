@@ -22,7 +22,7 @@ import {
     PADDLE_BUTTONS,
     TAP_WINDOW_OPTION,
 } from "../src/core/constants";
-import {remoteEventType} from "../src/devices/remote";
+import {remoteEventType, SHOW_LIST_FIELDS} from "../src/devices/remote";
 import {buildDefinitions, COMMON_KEYS, FAMILIES} from "../src/z2m/definitions";
 import {commandOf, eventEntityConfig, eventTypeOf, SHARED_TOPIC} from "../src/z2m/extension";
 import {CONTRACT_EVENTS} from "./contract";
@@ -52,7 +52,7 @@ const R250 = "0x000fff00000000e1";
 const R260 = "0x000fff00000000e2";
 
 /** One step of a remote run: a frame from a remote, or a list the extension is asked to show. */
-type Step = {ieee: string; frame: string} | {ieee: string; showList: {title: string; items: string[]}};
+type Step = {ieee: string; frame: string} | {ieee: string; showList: {title: string; items: string[]; tag?: string}};
 
 /**
  * Runs on the remotes, each from a fresh start: the steps, and what each one made
@@ -84,6 +84,25 @@ const REMOTE_RUNS: Record<string, Step[]> = {
     ],
     sr260_pick_from_list: [
         {ieee: R260, showList: {title: "Scenes", items: ["Movie", "Dinner"]}},
+        {ieee: R260, frame: "0t0001 sa c4.ln.is 0002 0001"},
+    ],
+    // A pick that opens a sub-menu, whose tag names the entity: each pick says by itself which list it came from.
+    sr260_tagged_menu_and_sub_menu: [
+        {ieee: R260, showList: {title: "Lights", items: ["Lamp", "Ceiling"], tag: "menu_2"}},
+        {ieee: R260, frame: "0t0001 sa c4.ln.is 0002 0000"},
+        {ieee: R260, showList: {title: "Lamp", items: ["Off", "50%", "100%"], tag: "levels:light.lamp"}},
+        {ieee: R260, frame: "0t0002 sa c4.ln.is 0003 0001"},
+    ],
+    // Page down re-sends the list with a new list id; the cancel on it still carries the tag.
+    sr250_tagged_menu_page_and_cancel: [
+        {ieee: R250, showList: {title: "Scenes", items: ["One", "Two", "Three", "Four", "Five", "Six", "Seven"], tag: "menu_1"}},
+        {ieee: R250, frame: "0t0001 sa c4.zr.bb 0a 0000 0000 00000000"},
+        {ieee: R250, frame: "0t0002 sa c4.ln.cn 0003 0005"},
+    ],
+    // A pick from a list another one has replaced: no item, no title and no tag.
+    sr260_pick_from_replaced_list: [
+        {ieee: R260, showList: {title: "Scenes", items: ["Movie", "Dinner"], tag: "menu_1"}},
+        {ieee: R260, showList: {title: "Watch", items: ["YouTube", "Netflix"], tag: "menu_2"}},
         {ieee: R260, frame: "0t0001 sa c4.ln.is 0002 0001"},
     ],
 };
@@ -145,6 +164,8 @@ describe("Home Assistant contract", () => {
                 };
             }),
             setKeys: {common: COMMON_KEYS, families: Object.fromEntries(Object.entries(FAMILIES).map(([f, d]) => [f, d.keys]))},
+            // set key -> the fields its object value takes (show_list so far)
+            setFields: {show_list: SHOW_LIST_FIELDS},
             problems: problems(),
             events: CONTRACT_EVENTS,
             remoteRuns,
