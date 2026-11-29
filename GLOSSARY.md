@@ -139,8 +139,12 @@ _Avoid_: Bridge, coordinator (the radio, not the instance)
 The optional Home Assistant package that re-fires every Control4 event as one house-wide event, for automations of the user's own. A c4_device automation doesn't need it: it hears its own device's events entity.
 
 **Contract**:
-The event fields an instance sends and the dispatcher and blueprint read. It changes only when a field is added, dropped or changes meaning.
+The event fields an instance sends and the dispatcher and blueprints (in control4-studio) read. It changes only when a field is added, dropped or changes meaning.
 _Avoid_: Version, protocol
+
+**Home Assistant contract**:
+Everything Home Assistant automations may rely on from the extension and converter, written to `contract/home-assistant.json` by `test/ha-contract.test.ts`: the models, each model's actions and event types, the `/set` keys, the status problem codes, the **Contract**'s payloads and recorded remote runs. control4-studio pins a copy and checks its blueprints and packages against it.
+_Avoid_: API, schema
 
 **Build**:
 One compile of the extension and converter together, from one source tree, known by its build id: a hash of the two files, which the instance reports in its status. Many builds share a contract.
@@ -210,7 +214,7 @@ _Avoid_: Cleanup, purge
 - An **Early commit** happens on the first **Tap** of a sequence, and only when its **Direction** is toward ON
 - A **Hold** cancels any open **Tap sequence** on its button
 - A button has at most one **Scene**; Scenes on different buttons may share targets, and each is **Active** on its own
-- Each **Instance** runs one **Build** of one **Version**; a **Release** is one **Version** with one **Build**; the **Dispatcher** and the blueprint each read one **Contract**
+- Each **Instance** runs one **Build** of one **Version**; a **Release** is one **Version** with one **Build**; the **Dispatcher** and the blueprints each read one **Contract**; the **Home Assistant contract** holds the **Contract** and everything else the blueprints may rely on
 - A **Push** hot-loads one **Build** onto one **Instance**; a failed **Push** puts back the **Build** that instance ran before
 - A **Hot-load** and a **Restart** both start the extension afresh; only a **Restart** also restarts Zigbee2MQTT and its coordinator
 - A device is on one **Instance** at a time; a **Handoff** happens each time it joins one, and ends with the old instance dropping its **Saved settings** and, if it still has a record of the device, an **Eviction**

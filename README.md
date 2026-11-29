@@ -3,8 +3,11 @@
 Control4 Zigbee devices on **stock Zigbee2MQTT** — a port of
 control4-zha-quirks, a ZHA quirks package for the same devices, that behaves the
 same way: same devices, same buttons and gestures, same LED engine, same
-remote LCD menus, same settings. The Home Assistant blueprints and packages that
-go with it live in [control4-studio](https://github.com/home-controls/control4-studio).
+remote LCD menus, same settings.
+
+This repository is the Zigbee side only. What the devices *do* in Home Assistant
+(the blueprints, the packages and the Control4 Studio editor) lives in
+[control4-studio](https://github.com/home-controls/control4-studio). See Home Assistant, below.
 
 It is two files dropped into the Zigbee2MQTT data directory — no fork, no
 custom Docker image, so it works with the Home Assistant add-on:
@@ -399,7 +402,7 @@ fast count `known_taps`; menu events carry their own fields;
 This payload is the contract between the extension and Home Assistant:
 `test/fixtures/control4-event.json` holds real button-event payloads, written
 and checked by the extension tests. They go into the Home Assistant contract
-(Home Assistant, below), and control4-studio's blueprints and packages are
+(The contract, below), and control4-studio's blueprints and packages are
 checked to read only their fields.
 
 The same payload, with `event_type` added, also goes to the device's own
@@ -587,24 +590,44 @@ cyan, blue, purple, magenta, pink), `#rrggbb` or `[r, g, b]`. Buttons are
 
 ## Home Assistant
 
-The blueprints and packages are in [control4-studio](https://github.com/home-controls/control4-studio), with the Control4 Studio add-on
-that edits the `c4_device` blueprint visually. Its
-[docs/blueprints.md](https://github.com/home-controls/control4-studio/blob/main/docs/blueprints.md)
-says what each one does and how to install it by hand. They moved there from
-this repository after 0.4.1; an automation made from a copy installed earlier
-keeps working, and its blueprint path in Home Assistant need not change. They
-use the shared `control4/…` namespace, so a device can be on any coordinator.
+The Control4 setup is two projects:
 
-What they may rely on from this extension and converter is written to
-`contract/home-assistant.json` by `test/ha-contract.test.ts`: the models and
-their aliases, each model's actions with the command each is published with and
-its type on the Control4 events entity, the `/set` keys each family accepts,
-the status problem codes, the `control4/event` payloads above, and recorded
-runs on the remotes (frames in, events out). control4-studio pins a copy and
-checks its blueprints against it, so a change here that alters the file is a
-change to what Home Assistant sees: CI fails until the file is rewritten
-(`npx vitest run -u test/ha-contract.test.ts`), and the pull request says what
-changed for the blueprints.
+| | control4-z2m (this one) | [control4-studio](https://github.com/home-controls/control4-studio) |
+|---|---|---|
+| **Job** | Lets Zigbee2MQTT talk to Control4 devices | Decides what the devices do in Home Assistant |
+| **Holds** | The Zigbee2MQTT extension and converter | The blueprints, the packages and the Studio add-on |
+| **Installed into** | Zigbee2MQTT | Home Assistant |
+
+Install this first. It gives each device a **Control4 events** entity in Home
+Assistant, which the blueprints listen to. Then take the blueprints and packages
+from control4-studio: its
+[docs/blueprints.md](https://github.com/home-controls/control4-studio/blob/main/docs/blueprints.md) explains each one
+and how to install it, with or without the Studio add-on.
+
+**Upgrading from 0.4.1 or earlier?** The blueprints and packages used to be in
+this repository. They are the same files in control4-studio. Automations you
+already made keep working, and you don't need to move or rename anything in
+Home Assistant.
+
+### The contract
+
+The blueprints rely on things this project promises: model names, the events
+each device sends, the keys `/set` accepts. Those promises are written down in
+one file, `contract/home-assistant.json`, so control4-studio can check its
+blueprints against them without importing this code.
+
+- **What's in it:** every model and its aliases; each model's actions, the
+  command each is published with, and its type on the Control4 events entity;
+  the `/set` keys each family accepts; the status problem codes; real
+  `control4/event` payloads; and recorded runs on the SR250 and SR260 (what the
+  remote sent, what the extension published).
+- **Where it comes from:** `test/ha-contract.test.ts` writes it from the
+  source. Don't edit it by hand.
+- **When it changes:** CI fails until you rewrite it with
+  `npx vitest run -u test/ha-contract.test.ts`. A change to this file is a
+  change to what Home Assistant sees, so say in the pull request what changed
+  for the blueprints. After a release, control4-studio picks it up with
+  `npm run sync-contract -- <tag>`.
 
 ## Several coordinators
 

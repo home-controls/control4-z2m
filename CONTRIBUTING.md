@@ -50,11 +50,15 @@ npm run canary -- dev   # our checks against the herdsman that Zigbee2MQTT dev p
   release candidate is tested before the release (ADR 0008).
 - **Tests:** vitest, in `test/`. `test/rig.ts` drives a whole runtime with a fake radio. The README's
   Development section lists the tools.
-- **The Home Assistant contract:** `contract/home-assistant.json` is what the blueprints and packages in
-  [control4-studio](https://github.com/home-controls/control4-studio) may rely on (models, event types, `/set`
-  keys, events). `test/ha-contract.test.ts` writes it; don't edit it by hand. A change that alters it fails CI
-  until `npx vitest run -u test/ha-contract.test.ts` rewrites it, and its pull request says what changed for
-  the blueprints: control4-studio picks it up with `npm run sync-contract -- <tag>` after a release.
+- **The Home Assistant contract:** `contract/home-assistant.json` lists what the blueprints and packages in
+  [control4-studio](https://github.com/home-controls/control4-studio) can rely on: models, event types, `/set`
+  keys, real events. `test/ha-contract.test.ts` writes it, so never edit it by hand.
+  - If your change alters it, CI fails until you run `npx vitest run -u test/ha-contract.test.ts` and commit
+    the new file.
+  - Say in the pull request what changed for the blueprints. After the release, control4-studio updates its copy
+    with `npm run sync-contract -- <tag>`.
+  - Bug reports about what a blueprint or package does go to control4-studio; reports about what a device sends
+    come here.
 - **Code style:** [docs/CODE_STYLE.md](docs/CODE_STYLE.md): formatting and lint rules (Biome, `biome.json`),
   TypeScript, where code goes, comments, tests, commits. CI fails on anything `npm run lint` reports.
 - **Words:** use the terms in [GLOSSARY.md](GLOSSARY.md). A decision that would surprise a reader gets an
