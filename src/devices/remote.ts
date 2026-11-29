@@ -45,6 +45,12 @@ const WAKE_REFRESH_MIN = 5_000;
  * after the first try.
  */
 const WAKE_TRIES = [0, 1_500, 4_000, 8_000];
+/**
+ * How long after the extension last heard from a remote a set still reaches it. Between uses a remote
+ * sleeps and takes nothing: of the sets sniffed on 2026-11-27 and 28, 1094 of 1095 sent within 5 s of
+ * the remote's last frame were answered, 8 of 16 at 5-20 s, and 5 of 320 later than that.
+ */
+export const AWAKE_FOR = 20_000;
 const DIAG_POLL = 30 * 60_000;
 const PAGE_SIZE = 5;
 const GI_MAX_FRAME = 70;
@@ -105,7 +111,8 @@ export class Remote extends C4Device {
     protected titleIcon = 0x81;
     menu: Menu | undefined;
     private listId = 0;
-    private rowsPending = false;
+    /** Rows (and an SR260's text colour) the remote hasn't got: its next key press refreshes the screen too. */
+    protected screenPending = false;
     private lastRefresh = Number.NEGATIVE_INFINITY;
     private refreshing = false;
     private lastWake = Number.NEGATIVE_INFINITY;
@@ -138,16 +145,33 @@ export class Remote extends C4Device {
         await this.set(`c4.ln.ri "${r}" "${src}"`);
     }
 
+    /** Whether the remote sent us anything in the last AWAKE_FOR: if not, it is asleep and a set can't reach it. */
+    private awake(): boolean {
+        const since = this.ctx.link.sinceUnicast(this.ieee, this.ctx.now());
+        return since !== undefined && since < AWAKE_FOR;
+    }
+
+    /**
+     * True when the remote is asleep: `what` (a /set's change to its screen) then waits for its next
+     * wake, whose refresh sends the rows and colour anyway, instead of a send that only fails.
+     */
+    protected holdForWake(what: string): boolean {
+        if (this.awake()) return false;
+        this.screenPending = true;
+        this.log.debug(`Control4 ${this.name}: ${what} held for the remote's next wake (nothing heard from it for ${AWAKE_FOR / 1000} s)`);
+        return true;
+    }
+
     /** Push the cached rows; false when the remote did not take it (re-sent on wake). */
     async pushRoomInfo(): Promise<boolean> {
         try {
             await this.sendRoomInfo(this.room(), this.source());
         } catch (error) {
-            this.rowsPending = true;
+            this.screenPending = true;
             this.log.warning(`Control4 ${this.name}: LCD rows undelivered (${(error as Error).message}) - will re-send when the remote wakes`);
             return false;
         }
-        this.rowsPending = false;
+        this.screenPending = false;
         return true;
     }
 
@@ -182,7 +206,7 @@ export class Remote extends C4Device {
                 await this.sendLocale();
                 await this.sleep(400);
                 await this.sendRoomInfo(this.room(), this.source());
-                this.rowsPending = false;
+                this.screenPending = false;
                 this.log.info(`Control4 ${this.name}: commissioned (identity, clock, locale, room '${this.room()}') [${attempt + 1}/4]`);
                 if (attempt === 0) {
                     await this.sleep(400);
@@ -271,7 +295,7 @@ export class Remote extends C4Device {
         if (ns === "c4.zr.mot") {
             this.lastWake = this.ctx.now();
             this.wakeRefresh({sendTime: true});
-        } else if (ns === "c4.zr.bb" && this.rowsPending) this.wakeRefresh({sendTime: false});
+        } else if (ns === "c4.zr.bb" && this.screenPending) this.wakeRefresh({sendTime: false});
     }
 
     /**
@@ -518,13 +542,13 @@ export class Remote extends C4Device {
             case "active_source": {
                 const text = value === null || value === undefined ? "" : String(value);
                 this.saveSetting(key, text);
-                await this.pushRoomInfo();
+                if (!this.holdForWake("LCD rows")) await this.pushRoomInfo();
                 return {[key]: key === "room_name" ? this.room() : text};
             }
             case "set_room_info": {
                 if (obj.room !== undefined) this.saveSetting("room_name", String(obj.room));
                 if (obj.source !== undefined) this.saveSetting("active_source", String(obj.source));
-                await this.pushRoomInfo();
+                if (!this.holdForWake("LCD rows")) await this.pushRoomInfo();
                 return {room_name: this.room(), active_source: this.source()};
             }
             case "show_list":
@@ -628,11 +652,22 @@ export class Sr260 extends Remote {
         if (typeof color === "number") await this.trySet(`c4.zr.tc ${hex2(color)}`);
     }
 
+    /** The text colour now; one the remote didn't take waits for its next wake like the rows. */
+    private async sendColour(byte: number): Promise<void> {
+        try {
+            await this.set(`c4.zr.tc ${hex2(byte)}`);
+        } catch (error) {
+            if (!isDeliveryFailure(error)) throw error;
+            this.screenPending = true;
+            this.log.warning(`Control4 ${this.name}: text colour undelivered (${(error as Error).message}) - will re-send when the remote wakes`);
+        }
+    }
+
     override async setValue(key: string, value: unknown, meta: SetMeta): Promise<Payload | undefined> {
         if (key === "text_color") {
             const byte = rgb332(value); // throws on what isn't a colour, keeping the saved one
             this.saveSetting("text_color_byte", byte);
-            if (byte !== undefined) await this.set(`c4.zr.tc ${hex2(byte)}`);
+            if (byte !== undefined && !this.holdForWake("text colour")) await this.sendColour(byte);
             return {text_color: byte === undefined ? "" : rgb332Hex(byte)};
         }
         if (key === "show_message") {
