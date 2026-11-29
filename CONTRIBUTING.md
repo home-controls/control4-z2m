@@ -55,8 +55,9 @@ npm run canary -- dev   # our checks against the herdsman that Zigbee2MQTT dev p
   keys, real events. `test/ha-contract.test.ts` writes it, so never edit it by hand.
   - If your change alters it, CI fails until you run `npx vitest run -u test/ha-contract.test.ts` and commit
     the new file.
-  - Say in the pull request what changed for the blueprints. After the release, control4-studio updates its copy
-    with `npm run sync-contract -- <tag>`.
+  - Say in the pull request what changed for the blueprints. If a blueprint needs the change, open its
+    control4-studio pull request at the same time; the two can merge in either order, and control4-studio's
+    contract-follow workflow moves its pin to this repository's `main` or release afterwards.
   - Bug reports about what a blueprint or package does go to control4-studio; reports about what a device sends
     come here.
 - **Code style:** [docs/CODE_STYLE.md](docs/CODE_STYLE.md): formatting and lint rules (Biome, `biome.json`),
