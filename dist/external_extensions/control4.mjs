@@ -1,4 +1,4 @@
-// control4-z2m 0.4.3-rc.1 - Zigbee2MQTT external extension
+// control4-z2m 0.5.0-rc.1 - Zigbee2MQTT external extension
 // Generated from src/ by tools/build.mjs - edit the TypeScript, not this file.
 
 
@@ -5598,6 +5598,11 @@ function format(template, fields) {
     return fields[name];
   });
 }
+function listTag(raw) {
+  if (raw === void 0 || raw === null) return "";
+  if (typeof raw === "object") throw new Error("show_list: tag must be a string");
+  return String(raw);
+}
 var Remote = class extends C4Device {
   buttons = SR250_BUTTONS;
   pageKeys = { "04": -1, "0a": 1 };
@@ -5862,12 +5867,12 @@ var Remote = class extends C4Device {
     this.listId = next > 65535 ? 2 : Math.max(next, 2);
     return this.listId;
   }
-  async showList(title, items, selectedIndex, titleIcon = this.titleIcon) {
+  async showList(title, items, selectedIndex, opts = {}) {
     if (!items.length) throw new Error("show_list: items must contain at least one entry");
     const sel = Math.max(0, Math.min(items.length - 1, Math.trunc(selectedIndex) || 0));
     const listId = this.nextListId();
-    this.menu = { listId, title, items, selectedIndex: sel };
-    const head = `c4.ln.sl ${hex4(listId)} ${hex4(items.length)} ${hex4(sel)} "${String.fromCharCode(titleIcon & 255)}`;
+    this.menu = { listId, title, tag: opts.tag ?? "", items, selectedIndex: sel };
+    const head = `c4.ln.sl ${hex4(listId)} ${hex4(items.length)} ${hex4(sel)} "${String.fromCharCode((opts.titleIcon ?? this.titleIcon) & 255)}`;
     const shown = fitLcd((s) => `0i${SEQ0} ${head}${s}"`, sanitize(title));
     this.menu.header = `${head}${shown}"`;
     try {
@@ -5899,7 +5904,7 @@ var Remote = class extends C4Device {
     this.spawn(
       (async () => {
         const icons = menu.icons;
-        await this.showList(menu.title, menu.items, next);
+        await this.showList(menu.title, menu.items, next, { tag: menu.tag });
         if (this.menu) {
           this.menu.cursor = next;
           if (icons) this.menu.icons = icons;
@@ -5911,8 +5916,15 @@ var Remote = class extends C4Device {
     const menu = this.menu?.listId === listId ? this.menu : void 0;
     const item = menu && idx >= 0 && idx < menu.items.length ? menu.items[idx] : null;
     this.menu = void 0;
-    this.emitEvent("menu_select", { action_list_id: listId, action_selected_index: idx, action_item: item, action_title: menu?.title ?? "" });
-    this.log.info(`Control4 ${this.name}: menu_select list=0x${hex4(listId)} idx=${idx} item=${item}`);
+    const tag = menu?.tag ?? "";
+    this.emitEvent("menu_select", {
+      action_list_id: listId,
+      action_selected_index: idx,
+      action_item: item,
+      action_title: menu?.title ?? "",
+      action_tag: tag
+    });
+    this.log.info(`Control4 ${this.name}: menu_select list=0x${hex4(listId)} idx=${idx} item=${item}${tag ? ` tag=${tag}` : ""}`);
     this.spawn(
       (async () => {
         if (item) {
@@ -5923,14 +5935,14 @@ var Remote = class extends C4Device {
           await this.sendRoomInfo(this.room(), this.source());
         } catch {
         }
-        await this.closeList();
+        if (!this.menu) await this.closeList();
       })()
     );
   }
   menuCancel(listId, idx) {
-    const title = this.menu?.listId === listId ? this.menu.title : "";
+    const menu = this.menu?.listId === listId ? this.menu : void 0;
     this.menu = void 0;
-    this.emitEvent("menu_cancel", { action_list_id: listId, action_selected_index: idx, action_title: title });
+    this.emitEvent("menu_cancel", { action_list_id: listId, action_selected_index: idx, action_title: menu?.title ?? "", action_tag: menu?.tag ?? "" });
     this.spawn(this.closeList());
   }
   giSetting(key) {
@@ -5987,7 +5999,7 @@ var Remote = class extends C4Device {
   async showListFromPayload(data) {
     const raw = data.items;
     const items = Array.isArray(raw) ? raw.map((x) => String(x ?? "")) : String(raw ?? "").split("|");
-    await this.showList(String(data.title ?? ""), items, Number(data.selected_index ?? 0));
+    await this.showList(String(data.title ?? ""), items, Number(data.selected_index ?? 0), { tag: listTag(data.tag) });
   }
   async setValue(key, value, meta) {
     const obj = value && typeof value === "object" ? value : {};
@@ -6057,6 +6069,7 @@ var Sr260 = class extends Remote {
   messageTimer;
   /** Titles / items may start with a `[xx]` glyph code from the icon table. */
   async showListFromPayload(data) {
+    const tag = listTag(data.tag);
     const [titleIcon, title] = splitGlyph(String(data.title ?? ""));
     const raw = data.items;
     const rawItems = Array.isArray(raw) ? raw.map((x) => String(x ?? "")) : String(raw ?? "").split("|");
@@ -6066,7 +6079,7 @@ var Sr260 = class extends Remote {
       icons.push(g);
       return label;
     });
-    await this.showList(title, labels, Number(data.selected_index ?? 0), titleIcon ?? 129);
+    await this.showList(title, labels, Number(data.selected_index ?? 0), { titleIcon: titleIcon ?? 129, tag });
     if (this.menu && icons.some((g) => g !== void 0)) this.menu.icons = icons;
   }
   async showMessage(message, icon, seconds) {
@@ -7520,7 +7533,7 @@ var Store = class {
 };
 
 // src/core/version.ts
-var VERSION = true ? "0.4.3-rc.1" : "dev";
+var VERSION = true ? "0.5.0-rc.1" : "dev";
 
 // src/z2m/global.ts
 var RUNTIME_KEY = "__control4_z2m_runtime__";
