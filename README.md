@@ -834,7 +834,7 @@ hook once per clone (`git config core.hooksPath tools/hooks`), and keep people's
 names, room names, hostnames and addresses out of files, commits, issues and PRs.
 The repo is public, history included. Issue [#19](https://github.com/home-controls/control4-z2m/issues/19) is about how to contribute.
 
-Building and testing needs Node.js 20 or later (CI uses 22). `dist/` is
+Building and testing needs Node.js 20 or later (CI uses 24). `dist/` is
 committed, but only by a release: it is the last release's build, and a change to
 `src/` leaves it out (ADR 0008). Code style: [docs/CODE_STYLE.md](docs/CODE_STYLE.md).
 

@@ -53,7 +53,7 @@ try {
 if (kind === "final") {
     const tag = `refs/tags/v${current}`;
     if (git(["rev-parse", "-q", "--verify", tag], {allowFail: true}).status !== 0) {
-        console.error(`release: v${current} isn't published yet (no tag): merge its pull request and wait for the release job`);
+        console.error(`release: v${current} isn't published yet (no tag): merge its pull request and wait for the release workflow`);
         process.exit(1);
     }
     if (git(["diff", "--quiet", tag, "origin/main", "--", "src"], {allowFail: true}).status !== 0) {
