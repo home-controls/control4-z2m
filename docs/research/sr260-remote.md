@@ -56,9 +56,58 @@ The identity itself (attributes 8, 9 and 0x0a) the remote reads from routers aro
 never from the coordinator, in two days of captures (2026-11-27 and 28).
 
 Up to 0.4.1 the extension answered the coordinator read with the identity, whatever was asked. Zigbee2MQTT's own
-SR260 support says that makes it re-join over and over, and on 2026-11-28 this remote re-announced itself a few
-minutes after three such reads, with 55 % of the frames sent to it lost. The extension now answers attributes 8-10
-with the identity and anything else as unsupported (`0x86`), as Zigbee2MQTT does.
+SR260 support says that makes it re-join over and over. Since 0.4.2 (#55) the extension answers attributes 8-10
+with the identity and anything else as unsupported (`0x86`), as Zigbee2MQTT does. That answer is right, but it
+doesn't stop the re-joins (next section).
+
+## Re-joins
+
+The remote re-joins the network about once every ten wakes. Measured with the sniffer on 2026-11-27 and 28 (local
+time, UTC-7): 37.6 hours with the identity answer, then 10.2 hours with the unsupported answer from 13:36 on the
+28th, when the build with #55 started. A day with the new answer is still to come; 10 hours already settle whether
+the re-joins stop.
+
+**The answer to the read makes no difference.** Over the same hours of the day, 13:36 to 23:45:
+
+| | Answer to `0x000C` / `0x0001` | Wakes | Re-joins (device announces) | Per 10 wakes |
+|---|---|---|---|---|
+| 2026-11-27 | the identity (status `0x00` for `0x0008`) | 129 | 13 | 1.0 |
+| 2026-11-28 | unsupported (`0x86` for each) | 32 | 3 | 0.9 |
+
+Over all 37.6 hours before, it was 19 re-joins in 203 wakes (0.9 per 10). There were fewer re-joins on the 28th
+because there were fewer wakes. Whether the new answer changes the rate a little would take more days to see; it
+doesn't stop them.
+
+**Each re-join is the remote's own choice, not a recovery from a failure.** The 20 rejoin requests in the two days
+all look the same:
+
+```
+remote  wake, the wake refresh, the read of 0x000C / 0x0001   every frame delivered and MAC-acknowledged
+        about 6-12 s of nothing
+remote  beacon request (active scan)                           about a dozen routers answer within 40 ms
+remote  NWK rejoin request to one of them                      answered at once
+remote  device announce, then reads 0x0008-0x000A from its new parent
+```
+
+Its MAC sequence numbers run straight from its last acknowledged frame to the beacon request (156 after 155, 158
+after 157, 171 after 170 in three cases checked), so no transmission failed in between.
+
+- **It isn't the parent forgetting it during a long sleep:** wakes that ended in a re-join came after a median
+  1.8 minutes of silence, wakes that didn't after 1.2 minutes; of the 13 wakes after more than 15 minutes of
+  silence, one ended in a re-join.
+- **It comes while the remote is awake:** 19 of the 20 rejoin requests came 6-12 s after the remote's previous
+  frame (about 9 s in the three cases checked), and 16 within 90 s of a wake. A read of `0x000C` / `0x0001` comes
+  with every wake, which is why a re-join usually follows one: 17 of the 22 device announces came within 25 s of a
+  read.
+- **It often changes parent:** six different routers in two days, a keypad and a light among them, and sometimes
+  the same parent again.
+
+**The 55 % "lost" figure isn't the link.** The sniffer add-on's health sensor counts frames sent *to* the remote
+that had to be sent again. That is high whenever the remote sleeps, because frames sent to it then can't be
+delivered: 57-76 % before the change and 39-96 % after, sampled when it had been silent for 8-60 minutes, against
+17-24 % during an evening of heavy use. Many of those frames were `text_color` sets (94 failed deliveries in the two
+days; Text colour, below). The remote's own resends were 1-4 % in most samples, near the mesh's baseline of about
+2.5 % (higher only in hours with about 20 frames).
 
 ## The rows
 
@@ -101,7 +150,11 @@ In the extension it is the SR260's `text_color` key (`rgb332` and `rgb332Hex` in
 `#rrggbb`, `#rgb`, a palette name, `[r, g, b]`, `{r, g, b}`, or the byte itself as a number or decimal string.
 Anything else is refused and the saved colour kept. Empty stops sending it, and the remote keeps the last
 colour it had. The state shows the `#rrggbb` the byte gives (`#006600` comes back as `#006d00`), so compare
-colours as bytes. `blueprints/c4_sr260_screen.yaml` does, and sends only when the byte changes.
+colours as bytes. control4-studio's `blueprints/c4_sr260_screen.yaml` does, and sends only when the byte changes.
+
+A `text_color` set while the remote is asleep isn't delivered (Zigbee2MQTT logs `delivery failed (status 0xc20)`
+after the retries): 94 of them on 2026-11-27 and 28, about every 20 minutes in the evening. The remote gets the
+colour on its next wake anyway, from the wake refresh.
 
 ## Keys
 
@@ -122,5 +175,8 @@ and closes it again after `seconds`.
   following the backlight setting (14 at full, 0 at lowest; the first byte is unknown); `c4.zr.bt` = `00`
   (unknown); `c4.zr.loc` = `"en_US"`. Unknown `c4.zr` names answer `e00`, unknown `c4.sy` names `n01`. The
   3-letter names were not swept.
-- Whether answering `0x000C` and `0x0001` as unsupported stops the re-joins (a day of captures with no re-join
-  after a read), and what the remote does when they are answered with the channel and a timer instead.
+- Why the remote re-joins about once in ten wakes. Answering `0x000C` and `0x0001` as unsupported doesn't stop it
+  (Re-joins, above). Still to try: answering them with the channel and a timer (600), and what it scans for: the
+  sniffer can't see how the remote rates its parent's signal.
+- Whether `text_color` (and other sets) should wait for the next wake instead of being sent to a sleeping remote,
+  which only fails and adds retries.
