@@ -44,7 +44,7 @@ That has two costs:
   - The installed version comes from what actually runs, not from what was last copied.
 - **Blueprints and packages are files in Home Assistant's config folder**, which an integration running in Core can
   write.
-- **Releases already exist:** the `release` job in `.github/workflows/ci.yml` publishes `v<version>` with
+- **Releases already exist:** `.github/workflows/release.yml` publishes `v<version>` with
   `control4-z2m.zip` and `SHA256SUMS`. The `v*` tags are protected from being moved or deleted.
 
 ## Steps
@@ -63,7 +63,7 @@ Three pull requests, then a rollout.
      {"kind": "package", "path": "packages/control4_led_scripts.yaml", "sha256": "…"}]}
   ```
   The build id comes from `tools/build-id.mjs`. YAML is hashed as committed (LF).
-- **The release job** attaches the bundle and `manifest.json` next to the current assets, and puts the manifest's
+- **The release workflow** attaches the bundle and `manifest.json` next to the current assets, and puts the manifest's
   sha256 in the release notes. The current assets stay, so manual installs don't change.
 - **`tools/release-check.mjs`:** a change under `blueprints/` or `packages/` also needs a version raise, as `dist/` does
   now. Every blueprint fix then becomes a release the integration can see. Extend `test/release-check.test.ts`.
@@ -126,9 +126,9 @@ integration and what it installs.
   - the update entity's versions;
   - the flows.
 - **CI:**
-  - A `python` job in `ci.yml` (`actions/setup-python`; `ruff check`, `ruff format --check`, `pytest`), routed like
-    `check` and added to the required checks.
-  - A `pyproject.toml` for the ruff settings (160 columns, as in `docs/CODE_STYLE.md`).
+  - A `python` job in `ci.yml` (`Python: tests`: `pytest` with the locked libraries), routed like `node` and added to
+    the required checks, as `docs/CODE_STYLE.md` ("CI") describes. Ruff already runs in the `repo` job, with the
+    shared `ruff.toml`.
   - hassfest and HACS validation are third-party actions, which the repository's GitHub-owned-only Actions setting
     blocks. They get allow-listed, pinned by commit SHA.
 

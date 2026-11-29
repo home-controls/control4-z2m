@@ -1,0 +1,122 @@
+# A release: a push to main whose package.json version has no GitHub release yet publishes one (CONTRIBUTING.md,
+# ADR 0008). A release pull request raises the version and commits dist/ as a fresh build; its merge gets here.
+#   1. runs CI on GitHub's hosted runners (never the self-hosted one)
+#   2. tags v<version>, titled "control4-z2m <version>", with the build id the extension reports in its status
+#      (tools/build-id.mjs) in the notes; a version like 0.4.2-rc.1 is published as a pre-release, which the
+#      latest-release link skips
+# A push that leaves the version alone publishes nothing; if it changed dist/ anyway (a push that skipped the pull
+# request), the publish job fails. Run by hand (Actions, Release, Run workflow) on main it does the same.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      runner: ubuntu-24.04
+    secrets:
+      PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+
+  publish:
+    name: Publish
+    needs: ci
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the notes list the commits since the last release
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Find the release
+        id: build
+        run: |
+          version=$(node -p "require('./package.json').version")
+          id=$(node tools/build-id.mjs)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            # The notes name the build that version shipped; a different build means dist/
+            # changed without a raised version.
+            released=$(gh release view "v$version" --json body --jq .body | grep -oE 'build `[0-9a-f]{12}`' | head -1 | grep -oE '[0-9a-f]{12}')
+            if [ -n "$released" ] && [ "$released" != "$id" ]; then
+              echo "::error::dist/ is build $id, but version $version was released as build $released: raise package.json's version"
+              exit 1
+            fi
+            echo "Version $version is already released, so there is nothing to publish."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package
+        if: steps.build.outputs.new == 'true'
+        run: |
+          mkdir -p out
+          cp dist/external_extensions/control4.mjs out/control4-extension.mjs
+          cp dist/external_converters/control4.mjs out/control4-converter.mjs
+          (cd dist && zip -X -q ../out/control4-z2m.zip external_extensions/control4.mjs external_converters/control4.mjs)
+          (cd out && sha256sum control4-z2m.zip control4-extension.mjs control4-converter.mjs > SHA256SUMS)
+
+      - name: Publish
+        if: steps.build.outputs.new == 'true'
+        env:
+          ID: ${{ steps.build.outputs.id }}
+          VERSION: ${{ steps.build.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Changes since the last full release, so a release candidate and its release both list everything new.
+          prev=$(gh release list --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
+          case "$VERSION" in
+            *-*) kind="--prerelease --latest=false"
+                 note="This is a release candidate, for testing before the release. It is published as a pre-release, so the latest-release link below still points at the last full release." ;;
+            *) kind="--latest"
+               note="" ;;
+          esac
+          cat > notes.md <<EOF
+          control4-z2m $VERSION, build \`$ID\`. Once Zigbee2MQTT loads these files, the extension's status reports version $VERSION and this build, and its start-up line names the version (see "Instance status" in the README).
+
+          $note
+
+          ## Install
+
+          Unzip \`control4-z2m.zip\` into the Zigbee2MQTT data folder, the one holding \`configuration.yaml\` (\`/config/zigbee2mqtt\` in the Home Assistant add-on). It holds
+
+              external_extensions/control4.mjs
+              external_converters/control4.mjs
+
+          Or download \`control4-extension.mjs\` and \`control4-converter.mjs\` and save them as those two files. Both must be named \`control4.mjs\`. \`SHA256SUMS\` lists their checksums.
+
+          \`configuration.yaml\` needs \`serial.adapter: ember\` and \`advanced.enable_external_js: true\`. Then restart Zigbee2MQTT. The README covers the rest. The Home Assistant blueprints and packages are in https://github.com/home-controls/control4-studio.
+
+          The newest release is always at https://github.com/$REPO/releases/latest/download/control4-z2m.zip
+
+          ## Changes
+
+          EOF
+          if [ -n "$prev" ]; then
+            git log --no-merges --format='- %s' "$prev..HEAD" >> notes.md
+          else
+            echo "- First release." >> notes.md
+          fi
+          gh release create "v$VERSION" out/* --target "$GITHUB_SHA" --title "control4-z2m $VERSION" --notes-file notes.md $kind
