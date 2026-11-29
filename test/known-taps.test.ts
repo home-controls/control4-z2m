@@ -185,7 +185,7 @@ describe("an FS1-Z, which has no hold", () => {
     });
 });
 
-// c4-scenarios plays the fan and the outlet the KC120277's contract events.
+// control4-studio's tools/c4-scenarios.mjs plays the fan and the outlet the KC120277's contract events.
 describe("the fan and the outlet, c4.dmx devices like the KC120277", () => {
     /** The KC120277's contract fixture frames, on button wire `wire`: a first tap, a known tap, a known double tap, a hold. */
     async function contract(ieee: string, wire: string): Promise<void> {

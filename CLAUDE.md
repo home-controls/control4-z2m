@@ -14,6 +14,14 @@ as a pre-release first. See CONTRIBUTING.md.
 
 Issue numbers up to #118 in older docs and commits refer to the archived tracker, not this repo's.
 
+## What lives here, and what doesn't
+
+This repo is the Zigbee side only: the Zigbee2MQTT extension and converter. The Home Assistant blueprints,
+packages and the Control4 Studio add-on live in `home-controls/control4-studio`. They are checked against
+`contract/home-assistant.json`, which `test/ha-contract.test.ts` writes from the source: never edit it by hand.
+A change that alters it is a change to what Home Assistant sees: rewrite it with
+`npx vitest run -u test/ha-contract.test.ts` and say in the pull request what changed for the blueprints.
+
 ## Agent skills
 
 ### Issue tracker

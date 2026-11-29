@@ -246,7 +246,7 @@ Every item here was tested (2026-11-07), and all are built.
 - It replaces the SW120277's `paddle_local_control` (both halves event-only), and that key becomes an alias.
 - Toggle, event-only and momentary were all tested on the APD120. Read the behaviours back at start.
 - The c4_device blueprint generator assumed an APD120 paddle always ramps its own load
-  (`tools/gen-c4-device.mjs`). Teach it the half's behaviour, so an event-only half can carry a scene like a keypad
+  (control4-studio's `tools/gen-c4-device.mjs`). Teach it the half's behaviour, so an event-only half can carry a scene like a keypad
   button.
 
 **P4.2 KC120277 buttons.** S. **Done** (a README note).
@@ -393,13 +393,13 @@ None of these is at the test site, so each item needs a unit on some instance to
   - declare `press`, the counter gestures and a `tap_window` option;
   - in the blueprint, start a hold on `hold`, and count the FS1-Z as a paddle.
 
-  Code: `src/devices/dm.ts` (`Fs1z`), `src/z2m/definitions.ts`, `tools/gen-c4-device.mjs`. A capture from a real
+  Code: `src/devices/dm.ts` (`Fs1z`), `src/z2m/definitions.ts`, control4-studio's `tools/gen-c4-device.mjs`. A capture from a real
   FS1-Z would still confirm it.
 - **Research (#16):** `0i c4.dm.rb`. It's the same generation as the DIM1-Z, so likely, but untried.
 - **Not porting:** the ZHA capture mode (README, Differences).
 
 **C4-4SF120 fan and LOZ-5S1-W outlet.**
-- **Both are in the c4_device picker** (`PICKER_MODELS` in `tools/gen-c4-device.mjs`; archived issue 96).
+- **Both are in the c4_device picker** (`PICKER_MODELS` in control4-studio's `tools/gen-c4-device.mjs`; archived issue 96).
 - Outlet: `syncClick` reads a single tap as ON and any other count as OFF. Check that on a unit (#15).
 - Leads by analogy with the other c4.dmx models, untested (#16):
   - the fan's LED colours (only the raw LED-cluster keys today);

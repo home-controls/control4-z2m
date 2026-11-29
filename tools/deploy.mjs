@@ -335,7 +335,7 @@ function payloadText(p) {
     return String(p ?? "");
 }
 
-/** The websocket connection, as tools/c4-scenarios.mjs opens it, with MQTT publish and subscribe. */
+/** The websocket connection, as control4-studio's tools/c4-scenarios.mjs opens it, with MQTT publish and subscribe. */
 function connect(url, token) {
     const ws = new WebSocket(`${url.replace(/^http/, "ws")}/api/websocket`);
     let id = 0;

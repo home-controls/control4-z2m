@@ -5,6 +5,10 @@ and converter, the blueprints, and optionally the packages. It shows up as one u
 
 **Status, 2026-11-27.** Proposed; nothing is built yet.
 
+**2026-11-28.** The blueprints and packages moved to control4-studio, whose add-on already installs the c4_device
+blueprint it carries. The blueprint and package parts of this plan belong there now; what stays here is the extension
+and the converter.
+
 ## Why
 
 Installing or updating control4-z2m is manual today. You unzip the release into the Zigbee2MQTT data folder, restart

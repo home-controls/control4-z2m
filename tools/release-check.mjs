@@ -9,7 +9,7 @@
 // Exit 0 when the pull request is one of those two; 1 when dist/ changed without a raised
 // version, when a raised version comes with a dist/ that isn't a fresh build, or when the
 // version went down. Patch for fixes, minor for features, major for a breaking change to the
-// /set keys, topics or blueprints.
+// /set keys, topics or the Home Assistant contract.
 import {spawnSync} from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
