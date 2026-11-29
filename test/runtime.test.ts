@@ -95,6 +95,19 @@ describe("runtime: check-ins and identity", () => {
         expect(rig.devices.get(APD)?.firmware).toBe("5.1.1");
     });
 
+    it("records the firmware without the NULs or control characters a check-in carries (#51)", async () => {
+        rig.add(APD, "C4-APD120");
+        rig.start();
+        const padded = Buffer.from("5.1.1\0\0\0", "latin1");
+        rig.checkin(APD, "c4:control4_light:C4-APD120", Buffer.concat([Buffer.from([0x04, 0x00, 0x42, padded.length]), padded]));
+        await tick(10);
+        expect(rig.devices.get(APD)?.firmware).toBe("5.1.1");
+        const stray = Buffer.from("5.1.2\x01", "latin1");
+        rig.checkin(APD, "c4:control4_light:C4-APD120", Buffer.concat([Buffer.from([0x04, 0x00, 0x42, stray.length]), stray]));
+        await tick(10);
+        expect(rig.devices.get(APD)?.firmware).toBe("5.1.2\\x01");
+    });
+
     it("leaves frames from non-Control4 devices to herdsman", () => {
         rig.add(OTHER, "TS0001");
         rig.start();

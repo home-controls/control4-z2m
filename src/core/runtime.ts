@@ -48,6 +48,7 @@ import {
     parseReadAttributesResponse,
     parseReportAttributes,
     parseZclHeader,
+    printable,
     type ZclValue,
 } from "./protocol";
 import type {Store} from "./store";
@@ -789,7 +790,7 @@ export class Runtime {
             }
         }
         const fw = attrs.get(ATTR_FIRMWARE);
-        if (typeof fw === "string" && fw.trim()) this.host.setFirmware(ieee, fw.trim());
+        if (typeof fw === "string" && fw.trim()) this.host.setFirmware(ieee, printable(fw.trim()));
         const level = attrs.get(ATTR_LEVEL);
         if (source === "network" && typeof level === "number") {
             const dev = this.devices.get(ieee);

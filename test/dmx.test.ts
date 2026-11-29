@@ -286,6 +286,25 @@ describe("C4-APD120", () => {
         ]);
     });
 
+    it("publishes a captured reply with its control characters escaped and its NUL padding gone (#51)", async () => {
+        const from = rig.transport.sent.length;
+        const p = set(APD, "c4_send", {cmd: "c4.sy.xx", type: "g"});
+        await tick(100);
+        await p;
+        const seq = rig.texts(from)[0].slice(2, 6);
+        rig.ascii(APD, `0r${seq} 000 c4.sy.xx ab\x01cd \x1bef\0(\0`);
+        const payload = rig.published.at(-1)?.payload;
+        expect(payload?.c4_reply).toEqual({
+            sequence: seq,
+            status: "000",
+            namespace: "c4.sy.xx",
+            data: ["ab\\x01cd", "\\x1bef"],
+            raw_text: `0r${seq} 000 c4.sy.xx ab\\x01cd \\x1bef`,
+        });
+        // What Home Assistant receives: JSON with no \u0000 (PostgreSQL refuses it) or any other control character.
+        expect(JSON.stringify(payload)).not.toMatch(/\\u00[01][0-9a-f]/);
+    });
+
     it("keeps send_raw / send_get as aliases of c4_send / c4_get", async () => {
         const from = rig.transport.sent.length;
         const p = set(APD, "send_raw", {cmd: "c4.dmx.led 00 03 ffffff", dst_ep: 1});

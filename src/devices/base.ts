@@ -12,7 +12,7 @@ import {C4_CLUSTER, DEFAULT_TAP_WINDOW_MS, GESTURES, MAX_TAP_WINDOW_MS, MIN_TAP_
 import type {FastTaps} from "../core/fasttap";
 import type {Link, LinkDevice, StateReadResult} from "../core/link";
 import type {Logger} from "../core/log";
-import {buildFrame, hex4, type ParsedFrame, type ZclValue} from "../core/protocol";
+import {buildFrame, hex4, type ParsedFrame, printable, type ZclValue} from "../core/protocol";
 import type {Store} from "../core/store";
 import type {OutFrame} from "../core/transport";
 
@@ -365,9 +365,11 @@ export abstract class C4Device implements LinkDevice {
 
     private captureReply(frame: ParsedFrame): void {
         if (this.ctx.now() > this.captureUntil) return;
-        const t = frame.tokens;
-        const reply = {sequence: frame.seq, status: t[1], namespace: t[2], data: t.slice(3), raw_text: frame.text};
-        this.log.warning(`Control4 REPLY ${this.name}: ${frame.text}`);
+        // A probe's answer can carry any byte; Home Assistant gets them escaped (#51).
+        const t = frame.tokens.map(printable);
+        const text = printable(frame.text);
+        const reply = {sequence: frame.seq, status: t[1], namespace: t[2], data: t.slice(3), raw_text: text};
+        this.log.warning(`Control4 REPLY ${this.name}: ${text}`);
         this.publish({c4_reply: reply});
     }
 
