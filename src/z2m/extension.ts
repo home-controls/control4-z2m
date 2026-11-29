@@ -54,6 +54,7 @@ import {
 } from "../core/constants";
 import {Handoff, type HandoffHost, type HandoffStep} from "../core/handoff";
 import {type Logger, wrapZ2mLogger} from "../core/log";
+import {isZigbeeChannel} from "../core/protocol";
 import {Runtime, type RuntimeHost} from "../core/runtime";
 import {type Json, type Profile, Store} from "../core/store";
 import {EmberTransport, EzspTransport, type Transport} from "../core/transport";
@@ -199,6 +200,10 @@ export default class Control4Extension {
     private addresses = new Map<string, number>();
     /** Network addresses a Control4 frame came from that Zigbee2MQTT didn't know (logged once each). */
     private unknownSenders = new Set<number>();
+    /** The network's Zigbee channel, once herdsman has told it: an SR260 reads it from its controller. */
+    private channel: number | undefined;
+    private channelLookup: Promise<void> | undefined;
+    private channelUnknownLogged = false;
 
     constructor(
         private readonly zigbee: Any,
@@ -216,6 +221,7 @@ export default class Control4Extension {
     async start(): Promise<void> {
         this.log = wrapZ2mLogger(this.logger);
         this.controller = this.zigbee.zhController;
+        this.lookUpChannel();
         const adapter = this.controller?.adapter;
         let transport: Transport | undefined;
         if (EmberTransport.supports(adapter)) {
@@ -463,12 +469,42 @@ export default class Control4Extension {
         }
     }
 
+    /**
+     * Ask herdsman for the network's channel, one lookup at a time. Herdsman caches its network
+     * parameters once the network is up, so this answers at once. Until it does, the runtime
+     * answers a read of the channel as unsupported: a wrong channel could send a remote looking
+     * for its network elsewhere.
+     */
+    private lookUpChannel(): void {
+        if (this.channelLookup) return;
+        this.channelLookup = Promise.resolve()
+            .then(() => this.controller?.getNetworkParameters?.())
+            .then((params: Any) => {
+                if (!isZigbeeChannel(params?.channel)) throw new Error(`herdsman gave channel ${params?.channel}`);
+                this.channel = params.channel;
+                this.log.debug(`Control4: the network is on Zigbee channel ${params.channel}`);
+            })
+            .catch((error: unknown) => {
+                const message = `Control4: the network's Zigbee channel is not known (${error}) - a remote's read of it is answered as unsupported until it is`;
+                if (this.channelUnknownLogged) this.log.debug(message);
+                else this.log.info(message);
+                this.channelUnknownLogged = true;
+            })
+            .finally(() => {
+                this.channelLookup = undefined;
+            });
+    }
+
     private makeHost(transport: Transport | undefined, store: Store): RuntimeHost {
         return {
             log: this.log,
             store,
             transport,
             coordinatorIeee: () => this.controller?.getDevicesByType?.("Coordinator")?.[0]?.ieeeAddr,
+            networkChannel: () => {
+                if (this.channel === undefined) this.lookUpChannel();
+                return this.channel;
+            },
             deviceInfo: (ieee) => {
                 const zh = this.zhDevice(ieee);
                 return zh ? {nwk: zh.networkAddress, type: zh.type, modelID: zh.modelID} : undefined;

@@ -226,20 +226,36 @@ export function parseReadAttributes(payload: Buffer): number[] {
 /** The controller identity's attributes: 0x0008, 0x0009 (coordinator EUI64) and 0x000A. */
 export const IDENTITY_ATTRS: readonly number[] = [0x0008, 0x0009, 0x000a];
 
+/** What an SR260 reads from its controller as it wakes: the Zigbee channel, and a timer (its own report gives 600). */
+export const ATTR_CHANNEL = 0x000c;
+export const ATTR_TIMER = 0x0001;
+const TIMER_VALUE = 600;
+
+/** A 2.4 GHz Zigbee channel (11-26). */
+export function isZigbeeChannel(channel: unknown): channel is number {
+    return Number.isInteger(channel) && (channel as number) >= 11 && (channel as number) <= 26;
+}
+
 /**
  * The controller-identity frame: attrs 0x0008 (uint16 0), 0x0009 (coordinator
  * EUI64) and 0x000A (uint8 2), as a Report Attributes (default), or as the Read
  * Attributes Response to a device's own read of `readAttrs` (with its TSN). A read
  * answers each attribute it asked for, in its order: one of the three with its value,
- * any other as unsupported (0x86). An SR260 reads 0x000C and 0x0001 from its
- * controller, and answering those with the identity makes it re-join over and over.
+ * 0x000C with `channel` (uint8) when it is a 2.4 GHz channel, 0x0001 with 600 (uint16),
+ * and any other as unsupported (0x86). An SR260 reads 0x000C and 0x0001 from its
+ * controller, and answering those with the identity makes it re-join over and over (#55);
+ * whether the real values make it re-join less is #57's test.
  */
-export function buildIdentityFrame(coordinatorIeee: string, tsn: number, readAttrs?: readonly number[]): Buffer {
+export function buildIdentityFrame(coordinatorIeee: string, tsn: number, readAttrs?: readonly number[], channel?: number): Buffer {
     const values = new Map<number, Buffer>([
         [0x0008, Buffer.from([0x21, 0x00, 0x00])],
         [0x0009, Buffer.concat([Buffer.from([0xf0]), ieeeToBytesLE(coordinatorIeee)])],
         [0x000a, Buffer.from([0x20, 0x02])],
     ]);
+    if (readAttrs) {
+        values.set(ATTR_TIMER, Buffer.from([0x21, TIMER_VALUE & 0xff, TIMER_VALUE >> 8]));
+        if (isZigbeeChannel(channel)) values.set(ATTR_CHANNEL, Buffer.from([0x20, channel]));
+    }
     const parts: Buffer[] = [Buffer.from([0x08, tsn & 0xff, readAttrs ? 0x01 : 0x0a])];
     for (const id of readAttrs ?? IDENTITY_ATTRS) {
         const value = values.get(id);
