@@ -145,6 +145,8 @@ function newHerdsman(): Pick<Harness, "adapter" | "controller" | "devices" | "se
         getDeviceByNetworkAddress: (nwk: number) => devices.find((d) => d.networkAddress === nwk),
         getDevicesByType: (type: string) => devices.filter((d) => d.type === type),
         identifyUnknownDevice: async () => undefined,
+        // Herdsman's, cached once the network is up.
+        getNetworkParameters: async () => ({panID: 1, extendedPanID: "0x0102030405060708", channel: 25, nwkUpdateID: 0}),
         emit: (event: string, data: Any) => event === "lastSeenChanged" && lastSeen.push(data),
     };
     return {adapter, controller, devices, sends, lastSeen};
@@ -281,6 +283,39 @@ describe("extension end to end", () => {
         await tick(400); // the store writes on a short debounce
         const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "control4", "control4.json"), "utf8"));
         expect(stored.models[KP]).toBe("KPZ-3B1");
+    });
+
+    /** A device's read of 0x000C and 0x0001 on 0xC25D (what an SR260 sends as it wakes), and the extension's answer to it. */
+    async function channelRead(tsn: number): Promise<string | undefined> {
+        h.adapter.ezsp.ezspIncomingMessageHandler(0, aps(PROFILE_NETWORK, 2), pkt(0x1234), Buffer.from([0x00, tsn, 0x00, 0x0c, 0x00, 0x01, 0x00]));
+        await tick(30);
+        const answer = h.sends.find((x) => x.apsFrame.profileId === PROFILE_NETWORK && x.data[1] === tsn && x.data[2] === 0x01);
+        return answer?.data.toString("hex");
+    }
+
+    it("answers a read of 0x000C with the channel herdsman reports (#57)", async () => {
+        expect(await channelRead(0x5b)).toBe("085b01" + "0c00002019" + "010000215802");
+    });
+
+    it("answers 0x000C as unsupported until herdsman tells the channel, then with it", async () => {
+        await h.ext.stop();
+        let fail = true;
+        h = await makeHarness({
+            tweak: ({controller}) => {
+                controller.getNetworkParameters = async () => {
+                    if (fail) throw new Error("adapter busy");
+                    return {panID: 1, extendedPanID: "0x0102030405060708", channel: 15, nwkUpdateID: 0};
+                };
+            },
+        });
+        await tick(10);
+        expect(h.info.filter((l) => l.includes("channel"))).toEqual([
+            "Control4: the network's Zigbee channel is not known (Error: adapter busy) - a remote's read of it is answered as unsupported until it is",
+        ]);
+        fail = false;
+        // The read that finds it unknown asks herdsman again; the next one gets it.
+        expect(await channelRead(0x5c)).toBe("085c01" + "0c0086" + "010000215802");
+        expect(await channelRead(0x5d)).toBe("085d01" + "0c0000200f" + "010000215802");
     });
 
     // A DIM1-Z, dead for a day, showed available for ~11 min after each hourly check-in.

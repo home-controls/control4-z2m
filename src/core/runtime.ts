@@ -41,6 +41,7 @@ import {LED_DEFAULT_COLOUR, LED_DEFAULTS_KEY, LED_DEFAULTS_MIGRATION} from "./le
 import {isDeliveryFailure, Link, type LinkDevice, PING_PROPERTY} from "./link";
 import type {Logger} from "./log";
 import {
+    ATTR_CHANNEL,
     buildIdentityFrame,
     IDENTITY_ATTRS,
     parseFrame,
@@ -66,6 +67,11 @@ export interface RuntimeHost {
     store: Store;
     transport: Transport | undefined;
     coordinatorIeee(): string | undefined;
+    /**
+     * The network's Zigbee channel, for a device that reads it from its controller (0x000C);
+     * undefined while not known (the host may look it up), and then the read is answered unsupported.
+     */
+    networkChannel?(): number | undefined;
     deviceInfo(ieee: string): DeviceInfo | undefined;
     /** IEEE for a network address (undefined if unknown - the host may look it up). */
     ieeeByNwk(nwk: number): string | undefined;
@@ -538,11 +544,17 @@ export class Runtime {
         return undefined;
     }
 
+    /** The identity report, or the answer to a device's read: 0x000C gets the network's channel when the host knows it. */
+    private identityFrame(coordinator: string, tsn: number, read?: ReadRequest): Buffer {
+        const channel = read?.attrs.includes(ATTR_CHANNEL) ? this.host.networkChannel?.() : undefined;
+        return buildIdentityFrame(coordinator, tsn, read?.attrs, channel);
+    }
+
     /** One identity frame: true when delivered, the error when not delivered, false when not sent for another reason. */
     private async transmitIdentity(ieee: string, source: string, read?: ReadRequest, urgent = true): Promise<boolean | Error> {
         const coordinator = this.coordinator(source);
         if (!coordinator) return false;
-        const data = buildIdentityFrame(coordinator, read?.tsn ?? this.linkDevice(ieee).tsn, read?.attrs);
+        const data = this.identityFrame(coordinator, read?.tsn ?? this.linkDevice(ieee).tsn, read);
         try {
             await this.link.transmit(ieee, () => this.sendRaw(ieee, {profile: PROFILE_NETWORK, cluster: C4_CLUSTER, srcEp: 2, dstEp: 2, data}), urgent);
             this.log.debug(`Control4 identity (${source}) sent to ${ieee}`);
@@ -637,7 +649,7 @@ export class Runtime {
         const coordinator = this.coordinator(`check-in from ${nwk}`);
         if (!transport || !coordinator) return;
         this.unknownTsn = (this.unknownTsn + 1) & 0xff;
-        const data = buildIdentityFrame(coordinator, read?.tsn ?? this.unknownTsn, read?.attrs);
+        const data = this.identityFrame(coordinator, read?.tsn ?? this.unknownTsn, read);
         const what = read && readSource(read.attrs) !== "read_attributes" ? "a read" : "a check-in";
         const answer = what === "a read" ? "" : ", with the controller identity";
         try {
@@ -755,7 +767,7 @@ export class Runtime {
         if (!hdr) return;
         const payload = frame.data.subarray(hdr.offset);
         if (hdr.commandId === 0x00) {
-            // The device reading from its controller: the identity for attributes 8-10, anything else unsupported.
+            // The device reading from its controller: the identity for attributes 8-10, the channel and timer, anything else unsupported.
             const attrs = parseReadAttributes(payload);
             void this.sendIdentity(ieee, readSource(attrs), {tsn: hdr.tsn, attrs});
             this.devices.get(ieee)?.onControllerRead();

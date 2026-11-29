@@ -101,6 +101,8 @@ export class Rig {
     statusChanges = 0;
     /** Devices the runtime asked to announce their network address (a fresh route). */
     readonly rediscovered: string[] = [];
+    /** The network's Zigbee channel as the host knows it (undefined: not known). */
+    channel: number | undefined = 25;
     readonly runtime: Runtime;
     readonly log: Logger & {lines: string[]};
 
@@ -112,6 +114,7 @@ export class Rig {
             store: this.store,
             transport: this.transport,
             coordinatorIeee: () => COORD,
+            networkChannel: () => this.channel,
             deviceInfo: (ieee) => {
                 const d = this.devices.get(ieee);
                 return d ? {nwk: d.nwk, type: d.type, modelID: d.modelID} : undefined;

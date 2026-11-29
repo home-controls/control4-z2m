@@ -92,13 +92,33 @@ describe("ZCL", () => {
         expect(rsp.toString("hex")).toBe("080701080000210000" + "09000" + "0f0" + "0ddcc024004b1200" + "0a00002002");
     });
 
-    it("answers a read of other attributes as unsupported, record by record", () => {
-        // The SR260 reads 0x000C and 0x0001 from its controller; answering them with the identity makes it re-join.
-        expect(buildIdentityFrame("0x00124b0024c0dc0d", 0x2a, [0x000c, 0x0001]).toString("hex")).toBe("082a01" + "0c0086" + "010086");
+    it("answers the SR260's read with the channel (uint8) and 600 (uint16)", () => {
+        // The SR260 reads 0x000C and 0x0001 from its controller: the channel and a timer its own report gives as 600.
+        expect(buildIdentityFrame("0x00124b0024c0dc0d", 0x2a, [0x000c, 0x0001], 25).toString("hex")).toBe("082a01" + "0c00002019" + "010000215802");
+        expect(buildIdentityFrame("0x00124b0024c0dc0d", 0x2a, [0x000c, 0x0001], 11).toString("hex")).toBe("082a01" + "0c0000200b" + "010000215802");
         // A mixed read keeps the order it was asked in.
-        expect(buildIdentityFrame("0x00124b0024c0dc0d", 0x2b, [0x000a, 0x000c]).toString("hex")).toBe("082b01" + "0a00002002" + "0c0086");
+        expect(buildIdentityFrame("0x00124b0024c0dc0d", 0x2b, [0x000a, 0x000c], 15).toString("hex")).toBe("082b01" + "0a00002002" + "0c0000200f");
         expect(parseReadAttributes(Buffer.from([0x0c, 0x00, 0x01, 0x00]))).toEqual([0x000c, 0x0001]);
         expect(parseReadAttributes(Buffer.from([0x08, 0x00, 0x09]))).toEqual([0x0008]);
+    });
+
+    it("answers 0x000C as unsupported without a 2.4 GHz channel (11-26) to give", () => {
+        expect(buildIdentityFrame("0x00124b0024c0dc0d", 0x2a, [0x000c, 0x0001]).toString("hex")).toBe("082a01" + "0c0086" + "010000215802");
+        for (const channel of [0, 10, 27, 255, 25.5, Number.NaN]) {
+            expect(buildIdentityFrame("0x00124b0024c0dc0d", 0x2a, [0x000c], channel).toString("hex")).toBe("082a01" + "0c0086");
+        }
+    });
+
+    it("answers any other attribute as unsupported, record by record", () => {
+        expect(buildIdentityFrame("0x00124b0024c0dc0d", 0x2c, [0x0002, 0x000b, 0x0008], 25).toString("hex")).toBe(
+            "082c01" + "020086" + "0b0086" + "080000210000",
+        );
+    });
+
+    it("reports only the identity, whatever the channel", () => {
+        expect(buildIdentityFrame("0x00124b0024c0dc0d", 0x33, undefined, 25).toString("hex")).toBe(
+            "08330a0800210000" + "0900f0" + "0ddcc024004b1200" + "0a002002",
+        );
     });
 
     it("parses a check-in report", () => {
