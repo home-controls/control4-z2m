@@ -5580,68 +5580,17 @@ function fitLcd(build, text) {
   while (s && buildFrame(build(s)).length > LCD_MAX_FRAME) s = s.slice(0, -1);
   return s;
 }
-var DM_DEFAULT_SECONDS = 90;
+var DM_DEFAULT_ICON = 90;
 var GET_BLOCKED = ["rst", "rb", "reset", "fw", "boot", "erase", "fac"];
 var GET_ALLOWED = ["c4.sy.fwv"];
 var SR250_GI_TEMPLATE = "0r{seq} 000 {n} {items}";
 var SR260_GI_TEMPLATE = "0r{seq} 000 {items}";
 var GI_ITEM_TEMPLATE = '"{icon}{label}"';
-var LIST_ICONS = {
-  right_arrow: 2,
-  check: 3,
-  info: 4,
-  warning: 5,
-  star: 6,
-  dot: 7,
-  dash: 8,
-  music: 9,
-  light_on: 10,
-  light_off: 11,
-  fan_on: 12,
-  fan_off: 13,
-  fireplace_on: 14,
-  fireplace_off: 15,
-  fountain_on: 16,
-  fountain_off: 17,
-  irrigation_on: 18,
-  irrigation_off: 19,
-  contact_open: 20,
-  contact_closed: 21,
-  unlocked: 22,
-  locked: 23,
-  door_open: 24,
-  door_closed: 25,
-  garage_open: 26,
-  garage_closed: 27,
-  fence_open: 28,
-  fence_closed: 29,
-  window_open: 30,
-  window_closed: 31,
-  curtains_open: 32,
-  curtains_closed: 33,
-  blinds_up: 34,
-  blinds_down: 35,
-  lift_up: 36,
-  lift_down: 37,
-  screen_up: 38,
-  screen_down: 39,
-  glass_broken: 40,
-  glass_not_broken: 41,
-  sensor_active_1: 42,
-  sensor_inactive_1: 43,
-  sensor_active_2: 44,
-  sensor_inactive_2: 45,
-  circle_check: 46,
-  circle: 47,
-  light_dot_on: 48,
-  light_dot_off: 49
-};
-var GLYPH = /^\[([^\]]+)\]/;
+var GLYPH = /^\[([0-9a-fA-F]{2})\]/;
 function splitGlyph(text) {
   const m = GLYPH.exec(text);
   if (!m) return [void 0, text];
-  const code = /^[0-9a-f]{2}$/i.test(m[1]) ? Number.parseInt(m[1], 16) : LIST_ICONS[m[1].trim().toLowerCase().replace(/[\s_-]+/g, "_")];
-  return code === void 0 ? [void 0, text] : [code, text.slice(m[0].length)];
+  return [Number.parseInt(m[1], 16), text.slice(m[0].length)];
 }
 function format(template, fields) {
   return template.replace(/\{(\w+)\}/g, (whole, name) => {
@@ -5668,11 +5617,6 @@ var Remote = class extends C4Device {
   lastWake = Number.NEGATIVE_INFINITY;
   lastDiag = Number.NEGATIVE_INFINITY;
   bootstrapped = false;
-  /** Sends (beep, backlight, awake time) asked for while the remote slept, by key: they go out with its next wake. */
-  held = /* @__PURE__ */ new Map();
-  /** The Gets the first diagnostic poll after a start sends; later ones (every 30 minutes) read only the battery. */
-  diagGets = ["c4.zr.bl"];
-  diagRead = false;
   start(hotLoad = false) {
     if (this.bootstrapped) return;
     this.bootstrapped = true;
@@ -5708,32 +5652,6 @@ var Remote = class extends C4Device {
     this.log.debug(`Control4 ${this.name}: ${what} held for the remote's next wake (nothing heard from it for ${AWAKE_FOR / 1e3} s)`);
     return true;
   }
-  /** `send` now when the remote is awake; otherwise (or when it fails) at its next wake, the latest per `key`. */
-  async sendOrHold(key, send) {
-    if (this.awake()) {
-      try {
-        await send();
-        return;
-      } catch (error) {
-        if (!isDeliveryFailure(error)) throw error;
-      }
-    }
-    this.held.set(key, send);
-    this.screenPending = true;
-    this.log.debug(`Control4 ${this.name}: ${key} held for the remote's next wake`);
-  }
-  /** The held sends; one that fails again stays held. */
-  async sendHeld() {
-    for (const [key, send] of this.held) {
-      try {
-        await send();
-        this.held.delete(key);
-      } catch (error) {
-        this.log.debug(`Control4 ${this.name}: held ${key} failed: ${error}`);
-        return;
-      }
-    }
-  }
   /** Push the cached rows; false when the remote did not take it (re-sent on wake). */
   async pushRoomInfo() {
     try {
@@ -5757,11 +5675,9 @@ var Remote = class extends C4Device {
   async clearDisplay() {
     await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.le`);
   }
-  /** A pop-up for `seconds` (1-255; the remote takes it down itself). */
-  async displayMessage(message, seconds = DM_DEFAULT_SECONDS) {
-    const secs = Math.max(1, Math.min(255, Math.round(seconds)));
-    const text = fitLcd((s) => `0i${SEQ0} c4.ln.dm ${hex2(secs)} "${s}"`, sanitize(message));
-    await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.dm ${hex2(secs)} "${text}"`);
+  async displayMessage(message, icon = DM_DEFAULT_ICON) {
+    const text = fitLcd((s) => `0i${SEQ0} c4.ln.dm ${hex2(icon)} "${s}"`, sanitize(message));
+    await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.dm ${hex2(icon)} "${text}"`);
   }
   // -- commissioning -------------------------------------------------------------
   async bootstrap() {
@@ -5804,11 +5720,8 @@ var Remote = class extends C4Device {
         return;
       }
     }
-    if (frame2.kind === "reply" && t.length >= 4 && t[1] === "000") {
-      if (t[2] === "c4.zr.bl") this.setBattery(parseHex(t[3]));
-      const read = READBACK[t[2]];
-      const v = parseHex(t[3]);
-      if (read && v !== void 0) this.publish({ [read[0]]: read[1] ? v !== 0 : v });
+    if (frame2.kind === "reply" && t.length >= 4 && t[1] === "000" && t[2] === "c4.zr.bl") {
+      this.setBattery(parseHex(t[3]));
     }
     super.handleAscii(frame2);
   }
@@ -5893,7 +5806,6 @@ var Remote = class extends C4Device {
             if (delay) await this.sleep(delay);
             if (!this.alive) return;
             rows ||= await this.refreshRows(opts.sendTime);
-            if (rows) await this.sendHeld();
             if (rows && await this.reshowMenu(wokeAt)) return;
           }
         } finally {
@@ -5939,10 +5851,7 @@ var Remote = class extends C4Device {
     if (now - this.lastDiag < DIAG_POLL) return;
     this.lastDiag = now;
     this.spawn(
-      (async () => {
-        for (const name of this.diagRead ? ["c4.zr.bl"] : this.diagGets) await this.sendText(`0g${hex4(this.nextSeq())} ${name}`);
-        this.diagRead = true;
-      })().catch(() => {
+      this.sendText(`0g${hex4(this.nextSeq())} c4.zr.bl`).catch(() => {
         this.lastDiag = Number.NEGATIVE_INFINITY;
       })
     );
@@ -6117,7 +6026,7 @@ var Remote = class extends C4Device {
       case "display_message": {
         const text = String(value ?? "");
         if (!text) await this.clearDisplay();
-        else await this.displayMessage(text);
+        else await this.displayMessage(text, Number(this.setting("display_icon", DM_DEFAULT_ICON)) & 255);
         return { display_message: text };
       }
       case "display_icon": {
@@ -6157,7 +6066,7 @@ var Sr260 = class extends Remote {
   buttons = SR260_BUTTONS;
   pageKeys = { "09": -1, "0a": 1 };
   giTemplate = SR260_GI_TEMPLATE;
-  diagGets = ["c4.zr.bl", "c4.zr.blb", "c4.zr.st", "c4.zr.kbl", "c4.zr.ls", "c4.zr.wom"];
+  messageTimer;
   /** Titles / items may start with a `[xx]` glyph code from the icon table. */
   async showListFromPayload(data) {
     const tag = listTag(data.tag);
@@ -6173,16 +6082,25 @@ var Sr260 = class extends Remote {
     await this.showList(title, labels, Number(data.selected_index ?? 0), { titleIcon: titleIcon ?? 129, tag });
     if (this.menu && icons.some((g) => g !== void 0)) this.menu.icons = icons;
   }
-  /** A pop-up for `seconds` (0: the default 90 s); the remote takes it down itself. */
-  async showMessage(message, seconds) {
+  async showMessage(message, icon, seconds) {
+    this.cancel(this.messageTimer);
+    this.messageTimer = void 0;
     if (!message) {
       await this.clearDisplay();
       return;
     }
     try {
-      await this.displayMessage(message, seconds > 0 ? seconds : DM_DEFAULT_SECONDS);
+      await this.displayMessage(message, icon === void 0 ? DM_DEFAULT_ICON : icon & 255);
     } catch (error) {
       this.log.warning(`Control4 ${this.name}: message undelivered (${error})`);
+      return;
+    }
+    if (seconds > 0) {
+      this.messageTimer = this.after(seconds * 1e3, async () => {
+        this.messageTimer = void 0;
+        if (this.menu) return;
+        await this.clearDisplay().catch(() => void 0);
+      });
     }
   }
   /**
@@ -6214,42 +6132,11 @@ var Sr260 = class extends Remote {
     }
     if (key === "show_message") {
       const obj = value && typeof value === "object" ? value : { message: value };
-      await this.showMessage(String(obj.message ?? ""), Number(obj.seconds ?? 0) || 0);
+      await this.showMessage(String(obj.message ?? ""), obj.icon === void 0 ? void 0 : Number(obj.icon), Number(obj.seconds ?? 0) || 0);
       return void 0;
-    }
-    switch (key) {
-      case "beep": {
-        const secs = Math.round(toNumber(value, 1, 255));
-        await this.sendOrHold("beep", () => this.sendText(`0i${hex4(this.nextSeq())} c4.zr.fr 01 ${hex2(secs)}`));
-        return void 0;
-      }
-      case "backlight": {
-        const level = Math.round(toNumber(value, 0, 100));
-        await this.sendOrHold("backlight", () => this.set(`c4.zr.blb ${hex2(level)}`));
-        return { backlight: level };
-      }
-      case "awake_time": {
-        const secs = Math.round(toNumber(value, 1, 255));
-        await this.sendOrHold("awake_time", () => this.set(`c4.zr.st ${hex2(secs)}`));
-        return { awake_time: secs };
-      }
-      case "volume_bar": {
-        const obj = value && typeof value === "object" ? value : { level: value };
-        const level = Math.round(toNumber(obj.level, 0, 100));
-        const label = sanitize(String(obj.label ?? "Volume"));
-        if (this.awake()) await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.sc 0a 0 64 ${hex2(level)} "${label}"`).catch(() => void 0);
-        return void 0;
-      }
     }
     return super.setValue(key, value, meta);
   }
-};
-var READBACK = {
-  "c4.zr.blb": ["backlight", false],
-  "c4.zr.st": ["awake_time", false],
-  "c4.zr.kbl": ["key_backlight", false],
-  "c4.zr.ls": ["light_sensor", true],
-  "c4.zr.wom": ["wake_on_motion", true]
 };
 function rgb332(value) {
   if (value === void 0 || value === null || typeof value === "string" && !value.trim()) return void 0;

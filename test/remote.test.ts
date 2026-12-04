@@ -416,6 +416,13 @@ describe("SR260", () => {
         expect(rig.texts().at(-1)).toBe('0rb574 000 "\x06Lights" "\x0aFans" "\x1bDoor" "\x01[nope]TV" "\x14Mail"');
     });
 
+    it("takes a title icon by byte only", async () => {
+        await set(R260, "show_list", {title: "[star]Watch", items: ["a"]});
+        expect(rig.cmds().at(-1)?.endsWith(' "\x81[star]Watch"')).toBe(true);
+        await set(R260, "show_list", {title: "[06]Watch", items: ["a"]});
+        expect(rig.cmds().at(-1)?.endsWith(' "\x06Watch"')).toBe(true);
+    });
+
     it("uses its own key map and page keys", async () => {
         rig.ascii(R260, "0t0001 sa c4.zr.bb 10 0000 0000 00000000");
         expect(rig.actions(R260)).toEqual(["select_press"]);
@@ -715,6 +722,25 @@ describe("SR260 settings and actions", () => {
         await set(R260, "volume_bar", 40);
         await set(R260, "volume_bar", {level: 90, label: "Sonos"});
         expect(rig.cmds(from)).toEqual(['c4.ln.sc 0a 0 64 28 "Volume"', 'c4.ln.sc 0a 0 64 5a "Sonos"']);
+    });
+
+    it("fits a long volume bar label", async () => {
+        hear(R260);
+        const from = rig.transport.sent.length;
+        await set(R260, "volume_bar", {level: 40, label: "L".repeat(80)});
+        const [cmd] = rig.cmds(from);
+        expect(cmd).toMatch(/^c4\.ln\.sc 0a 0 64 28 "L+"$/);
+        expect(cmd.length).toBeLessThan(80);
+    });
+
+    it("doesn't publish a read-back over a held set", async () => {
+        const backlights = () => rig.published.filter((p) => p.ieee === R260 && "backlight" in p.payload).map((p) => p.payload.backlight);
+        await set(R260, "backlight", 80);
+        rig.ascii(R260, "0r0001 000 c4.zr.blb 46"); // the old level, read before the held set goes out
+        keyPress();
+        await tick(1_000);
+        rig.ascii(R260, "0r0002 000 c4.zr.blb 50");
+        expect(backlights()).toEqual([80]);
     });
 
     it("publishes the settings it reads back", () => {

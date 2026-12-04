@@ -140,18 +140,23 @@ export const LIST_ICONS: Record<string, number> = {
 
 const GLYPH = /^\[([^\]]+)\]/;
 
-/** A `[xx]` (hex byte) or `[name]` (LIST_ICONS, any case, spaces or _) prefix off `text`; an unknown name stays in the text. */
-export function splitGlyph(text: string): [number | undefined, string] {
+/**
+ * A `[xx]` (hex byte) or, with `names`, `[name]` (LIST_ICONS, any case, spaces or _) prefix off `text`;
+ * an unknown name stays in the text. Titles take bytes only: the names are item icons.
+ */
+export function splitGlyph(text: string, names = true): [number | undefined, string] {
     const m = GLYPH.exec(text);
     if (!m) return [undefined, text];
     const code = /^[0-9a-f]{2}$/i.test(m[1])
         ? Number.parseInt(m[1], 16)
-        : LIST_ICONS[
-              m[1]
-                  .trim()
-                  .toLowerCase()
-                  .replace(/[\s_-]+/g, "_")
-          ];
+        : names
+          ? LIST_ICONS[
+                m[1]
+                    .trim()
+                    .toLowerCase()
+                    .replace(/[\s_-]+/g, "_")
+            ]
+          : undefined;
     return code === undefined ? [undefined, text] : [code, text.slice(m[0].length)];
 }
 
@@ -277,7 +282,7 @@ export class Remote extends C4Device {
         for (const [key, send] of this.held) {
             try {
                 await send();
-                this.held.delete(key);
+                if (this.held.get(key) === send) this.held.delete(key); // a newer one held meanwhile stays
             } catch (error) {
                 this.log.debug(`Control4 ${this.name}: held ${key} failed: ${error}`);
                 return;
@@ -367,7 +372,8 @@ export class Remote extends C4Device {
             if (t[2] === "c4.zr.bl") this.setBattery(parseHex(t[3]));
             const read = READBACK[t[2]];
             const v = parseHex(t[3]);
-            if (read && v !== undefined) this.publish({[read[0]]: read[1] ? v !== 0 : v});
+            // A held set (not out yet) wins over the remote's old value.
+            if (read && v !== undefined && !this.held.has(read[0])) this.publish({[read[0]]: read[1] ? v !== 0 : v});
         }
         super.handleAscii(frame);
     }
@@ -745,10 +751,10 @@ export class Sr260 extends Remote {
     protected override giTemplate = SR260_GI_TEMPLATE;
     protected override diagGets = ["c4.zr.bl", "c4.zr.blb", "c4.zr.st", "c4.zr.kbl", "c4.zr.ls", "c4.zr.wom"];
 
-    /** Titles / items may start with a `[xx]` glyph code from the icon table. */
+    /** A title may start with a `[xx]` icon byte; items also take an icon name (LIST_ICONS). */
     protected override async showListFromPayload(data: ShowListRequest): Promise<void> {
         const tag = listTag(data.tag);
-        const [titleIcon, title] = splitGlyph(String(data.title ?? ""));
+        const [titleIcon, title] = splitGlyph(String(data.title ?? ""), false);
         const raw = data.items;
         const rawItems = Array.isArray(raw) ? raw.map((x) => String(x ?? "")) : String(raw ?? "").split("|");
         const icons: (number | undefined)[] = [];
@@ -829,8 +835,9 @@ export class Sr260 extends Remote {
                 // A moment's overlay, as the Director sends on each volume press: no use once the remote sleeps.
                 const obj = value && typeof value === "object" ? (value as Record<string, unknown>) : {level: value};
                 const level = Math.round(toNumber(obj.level, 0, 100));
-                const label = sanitize(String(obj.label ?? "Volume"));
-                if (this.awake()) await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.sc 0a 0 64 ${hex2(level)} "${label}"`).catch(() => undefined);
+                const head = `c4.ln.sc 0a 0 64 ${hex2(level)} "`;
+                const label = fitLcd((s) => `0i${SEQ0} ${head}${s}"`, sanitize(String(obj.label ?? "Volume")));
+                if (this.awake()) await this.sendText(`0i${hex4(this.nextSeq())} ${head}${label}"`).catch(() => undefined);
                 return undefined;
             }
         }

@@ -862,17 +862,17 @@ function remoteFamily(buttons: Record<number, string>, sr260: boolean): FamilyDe
                 .withValueMin(0)
                 .withValueMax(100)
                 .withLabel("Key backlight")
-                .withDescription("Read from the remote every 30 minutes (c4.zr.kbl)")
+                .withDescription("Read from the remote after each start (c4.zr.kbl)")
                 .withCategory("diagnostic"),
             e
                 .binary("light_sensor", ea.STATE, true, false)
                 .withLabel("Light sensor")
-                .withDescription("Whether its ambient light sensor is on (c4.zr.ls), read every 30 minutes")
+                .withDescription("Whether its ambient light sensor is on (c4.zr.ls), read after each start")
                 .withCategory("diagnostic"),
             e
                 .binary("wake_on_motion", ea.STATE, true, false)
                 .withLabel("Wake on motion")
-                .withDescription("Whether picking it up wakes it (c4.zr.wom), read every 30 minutes")
+                .withDescription("Whether picking it up wakes it (c4.zr.wom), read after each start")
                 .withCategory("diagnostic"),
         );
         exposes.push(
