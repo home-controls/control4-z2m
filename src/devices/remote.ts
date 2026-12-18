@@ -5,7 +5,9 @@
  * Buttons: c4.zr.bb (press) / bh (hold, repeats) / be (release).
  * LCD: c4.ln.ri "<room>" "<source>" (rows 1/2), c4.ln.sl (menu header), the
  * remote's c4.ln.gi page requests answered with the item labels, c4.ln.is /
- * cn (pick / cancel), c4.ln.le (close), c4.ln.dm (pop-up).
+ * cn (pick / cancel), c4.ln.le (close), c4.ln.dm <seconds> "<text>" (pop-up).
+ * SR260 also: c4.zr.fr 01 <seconds> (beep), c4.zr.blb (screen backlight 0-100),
+ * c4.zr.st (awake time, seconds), c4.ln.sc 0a 0 64 <level> "<label>" (volume bar).
  * The remote sits at "waiting for network" until it is commissioned
  * (identity, clock, locale, room) and needs cluster 0x0001 bound to us.
  */
@@ -67,7 +69,11 @@ export function fitLcd(build: (text: string) => string, text: string): string {
     while (s && buildFrame(build(s)).length > LCD_MAX_FRAME) s = s.slice(0, -1);
     return s;
 }
-const DM_DEFAULT_ICON = 0x5a;
+/**
+ * How long a pop-up stays up when no time is given. c4.ln.dm's first byte is the time in seconds (the
+ * Director's DisplayMessage(text, seconds)), not an icon: 0x5a, the byte every pop-up has had so far, is 90 s.
+ */
+const DM_DEFAULT_SECONDS = 0x5a;
 // Probe Gets never go out for names that look like reset / reboot / firmware commands.
 const GET_BLOCKED = ["rst", "rb", "reset", "fw", "boot", "er" + "ase", "fac"];
 const GET_ALLOWED = ["c4.sy.fwv"];
@@ -76,12 +82,82 @@ export const SR250_GI_TEMPLATE = "0r{seq} 000 {n} {items}";
 export const SR260_GI_TEMPLATE = "0r{seq} 000 {items}";
 export const GI_ITEM_TEMPLATE = '"{icon}{label}"';
 
-const GLYPH = /^\[([0-9a-fA-F]{2})\]/;
+/**
+ * An SR260 menu item's icons by name. The label's first byte is an icon code: the remote draws the glyph
+ * its firmware table holds at code - 2; 00, 01 and anything past 0x31 draw none. Names as seen on a
+ * 2.2.50 remote, every one checked on its screen.
+ */
+export const LIST_ICONS: Record<string, number> = {
+    right_arrow: 0x02,
+    check: 0x03,
+    info: 0x04,
+    warning: 0x05,
+    star: 0x06,
+    dot: 0x07,
+    dash: 0x08,
+    music: 0x09,
+    light_on: 0x0a,
+    light_off: 0x0b,
+    fan_on: 0x0c,
+    fan_off: 0x0d,
+    fireplace_on: 0x0e,
+    fireplace_off: 0x0f,
+    fountain_on: 0x10,
+    fountain_off: 0x11,
+    irrigation_on: 0x12,
+    irrigation_off: 0x13,
+    contact_open: 0x14,
+    contact_closed: 0x15,
+    unlocked: 0x16,
+    locked: 0x17,
+    door_open: 0x18,
+    door_closed: 0x19,
+    garage_open: 0x1a,
+    garage_closed: 0x1b,
+    fence_open: 0x1c,
+    fence_closed: 0x1d,
+    window_open: 0x1e,
+    window_closed: 0x1f,
+    curtains_open: 0x20,
+    curtains_closed: 0x21,
+    blinds_up: 0x22,
+    blinds_down: 0x23,
+    lift_up: 0x24,
+    lift_down: 0x25,
+    screen_up: 0x26,
+    screen_down: 0x27,
+    glass_broken: 0x28,
+    glass_not_broken: 0x29,
+    sensor_active_1: 0x2a,
+    sensor_inactive_1: 0x2b,
+    sensor_active_2: 0x2c,
+    sensor_inactive_2: 0x2d,
+    circle_check: 0x2e,
+    circle: 0x2f,
+    light_dot_on: 0x30,
+    light_dot_off: 0x31,
+};
 
-export function splitGlyph(text: string): [number | undefined, string] {
+const GLYPH = /^\[([^\]]+)\]/;
+
+/**
+ * A `[xx]` (hex byte) or, with `names`, `[name]` (LIST_ICONS, any case, spaces or _) prefix off `text`;
+ * an unknown name stays in the text. Titles take bytes only: the names are item icons.
+ */
+export function splitGlyph(text: string, names = true): [number | undefined, string] {
     const m = GLYPH.exec(text);
     if (!m) return [undefined, text];
-    return [Number.parseInt(m[1], 16), text.slice(m[0].length)];
+    const code = /^[0-9a-f]{2}$/i.test(m[1])
+        ? Number.parseInt(m[1], 16)
+        : names
+          ? LIST_ICONS[
+                m[1]
+                    .trim()
+                    .toLowerCase()
+                    .replace(/[\s_-]+/g, "_")
+            ]
+          : undefined;
+    return code === undefined ? [undefined, text] : [code, text.slice(m[0].length)];
 }
 
 function format(template: string, fields: Record<string, string>): string {
@@ -137,6 +213,11 @@ export class Remote extends C4Device {
     private lastWake = Number.NEGATIVE_INFINITY;
     private lastDiag = Number.NEGATIVE_INFINITY;
     private bootstrapped = false;
+    /** Sends (beep, backlight, awake time) asked for while the remote slept, by key: they go out with its next wake. */
+    private held = new Map<string, () => Promise<void>>();
+    /** The Gets the first diagnostic poll after a start sends; later ones (every 30 minutes) read only the battery. */
+    protected diagGets = ["c4.zr.bl"];
+    private diagRead = false;
 
     override start(hotLoad = false): void {
         if (this.bootstrapped) return;
@@ -165,7 +246,7 @@ export class Remote extends C4Device {
     }
 
     /** Whether the remote sent us anything in the last AWAKE_FOR: if not, it is asleep and a set can't reach it. */
-    private awake(): boolean {
+    protected awake(): boolean {
         const since = this.ctx.link.sinceUnicast(this.ieee, this.ctx.now());
         return since !== undefined && since < AWAKE_FOR;
     }
@@ -179,6 +260,34 @@ export class Remote extends C4Device {
         this.screenPending = true;
         this.log.debug(`Control4 ${this.name}: ${what} held for the remote's next wake (nothing heard from it for ${AWAKE_FOR / 1000} s)`);
         return true;
+    }
+
+    /** `send` now when the remote is awake; otherwise (or when it fails) at its next wake, the latest per `key`. */
+    protected async sendOrHold(key: string, send: () => Promise<void>): Promise<void> {
+        if (this.awake()) {
+            try {
+                await send();
+                return;
+            } catch (error) {
+                if (!isDeliveryFailure(error)) throw error;
+            }
+        }
+        this.held.set(key, send);
+        this.screenPending = true;
+        this.log.debug(`Control4 ${this.name}: ${key} held for the remote's next wake`);
+    }
+
+    /** The held sends; one that fails again stays held. */
+    private async sendHeld(): Promise<void> {
+        for (const [key, send] of this.held) {
+            try {
+                await send();
+                if (this.held.get(key) === send) this.held.delete(key); // a newer one held meanwhile stays
+            } catch (error) {
+                this.log.debug(`Control4 ${this.name}: held ${key} failed: ${error}`);
+                return;
+            }
+        }
     }
 
     /** Push the cached rows; false when the remote did not take it (re-sent on wake). */
@@ -208,9 +317,11 @@ export class Remote extends C4Device {
         await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.le`);
     }
 
-    async displayMessage(message: string, icon = DM_DEFAULT_ICON): Promise<void> {
-        const text = fitLcd((s) => `0i${SEQ0} c4.ln.dm ${hex2(icon)} "${s}"`, sanitize(message));
-        await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.dm ${hex2(icon)} "${text}"`);
+    /** A pop-up for `seconds` (1-255; the remote takes it down itself). */
+    async displayMessage(message: string, seconds = DM_DEFAULT_SECONDS): Promise<void> {
+        const secs = Math.max(1, Math.min(255, Math.round(seconds)));
+        const text = fitLcd((s) => `0i${SEQ0} c4.ln.dm ${hex2(secs)} "${s}"`, sanitize(message));
+        await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.dm ${hex2(secs)} "${text}"`);
     }
 
     // -- commissioning -------------------------------------------------------------
@@ -257,8 +368,12 @@ export class Remote extends C4Device {
                 return;
             }
         }
-        if (frame.kind === "reply" && t.length >= 4 && t[1] === "000" && t[2] === "c4.zr.bl") {
-            this.setBattery(parseHex(t[3]));
+        if (frame.kind === "reply" && t.length >= 4 && t[1] === "000") {
+            if (t[2] === "c4.zr.bl") this.setBattery(parseHex(t[3]));
+            const read = READBACK[t[2]];
+            const v = parseHex(t[3]);
+            // A held set (not out yet) wins over the remote's old value.
+            if (read && v !== undefined && !this.held.has(read[0])) this.publish({[read[0]]: read[1] ? v !== 0 : v});
         }
         super.handleAscii(frame);
     }
@@ -349,6 +464,7 @@ export class Remote extends C4Device {
                         if (delay) await this.sleep(delay);
                         if (!this.alive) return;
                         rows ||= await this.refreshRows(opts.sendTime);
+                        if (rows) await this.sendHeld();
                         if (rows && (await this.reshowMenu(wokeAt))) return;
                     }
                 } finally {
@@ -397,7 +513,10 @@ export class Remote extends C4Device {
         if (now - this.lastDiag < DIAG_POLL) return;
         this.lastDiag = now;
         this.spawn(
-            this.sendText(`0g${hex4(this.nextSeq())} c4.zr.bl`).catch(() => {
+            (async () => {
+                for (const name of this.diagRead ? ["c4.zr.bl"] : this.diagGets) await this.sendText(`0g${hex4(this.nextSeq())} ${name}`);
+                this.diagRead = true;
+            })().catch(() => {
                 this.lastDiag = Number.NEGATIVE_INFINITY; // asleep: retry on the next wake
             }),
         );
@@ -587,10 +706,11 @@ export class Remote extends C4Device {
             case "display_message": {
                 const text = String(value ?? "");
                 if (!text) await this.clearDisplay();
-                else await this.displayMessage(text, Number(this.setting<number>("display_icon", DM_DEFAULT_ICON)) & 0xff);
+                else await this.displayMessage(text);
                 return {display_message: text};
             }
             case "display_icon": {
+                // Ignored: c4.ln.dm has no icon (its byte is the time). Still taken, so automations that set it keep working.
                 const icon = Math.round(toNumber(value, 0, 255));
                 this.saveSetting(key, icon);
                 return {display_icon: icon};
@@ -629,12 +749,12 @@ export class Sr260 extends Remote {
     protected override buttons = SR260_BUTTONS;
     protected override pageKeys = {"09": -1, "0a": 1};
     protected override giTemplate = SR260_GI_TEMPLATE;
-    private messageTimer: NodeJS.Timeout | undefined;
+    protected override diagGets = ["c4.zr.bl", "c4.zr.blb", "c4.zr.st", "c4.zr.kbl", "c4.zr.ls", "c4.zr.wom"];
 
-    /** Titles / items may start with a `[xx]` glyph code from the icon table. */
+    /** A title may start with a `[xx]` icon byte; items also take an icon name (LIST_ICONS). */
     protected override async showListFromPayload(data: ShowListRequest): Promise<void> {
         const tag = listTag(data.tag);
-        const [titleIcon, title] = splitGlyph(String(data.title ?? ""));
+        const [titleIcon, title] = splitGlyph(String(data.title ?? ""), false);
         const raw = data.items;
         const rawItems = Array.isArray(raw) ? raw.map((x) => String(x ?? "")) : String(raw ?? "").split("|");
         const icons: (number | undefined)[] = [];
@@ -647,25 +767,16 @@ export class Sr260 extends Remote {
         if (this.menu && icons.some((g) => g !== undefined)) this.menu.icons = icons;
     }
 
-    async showMessage(message: string, icon: number | undefined, seconds: number): Promise<void> {
-        this.cancel(this.messageTimer);
-        this.messageTimer = undefined;
+    /** A pop-up for `seconds` (0: the default 90 s); the remote takes it down itself. */
+    async showMessage(message: string, seconds: number): Promise<void> {
         if (!message) {
             await this.clearDisplay();
             return;
         }
         try {
-            await this.displayMessage(message, icon === undefined ? DM_DEFAULT_ICON : icon & 0xff);
+            await this.displayMessage(message, seconds > 0 ? seconds : DM_DEFAULT_SECONDS);
         } catch (error) {
             this.log.warning(`Control4 ${this.name}: message undelivered (${error})`);
-            return;
-        }
-        if (seconds > 0) {
-            this.messageTimer = this.after(seconds * 1000, async () => {
-                this.messageTimer = undefined;
-                if (this.menu) return;
-                await this.clearDisplay().catch(() => undefined);
-            });
         }
     }
 
@@ -699,13 +810,49 @@ export class Sr260 extends Remote {
             return {text_color: byte === undefined ? "" : rgb332Hex(byte)};
         }
         if (key === "show_message") {
+            // `icon` is still taken and ignored: a pop-up has none (c4.ln.dm's byte is the time).
             const obj = value && typeof value === "object" ? (value as Record<string, unknown>) : {message: value};
-            await this.showMessage(String(obj.message ?? ""), obj.icon === undefined ? undefined : Number(obj.icon), Number(obj.seconds ?? 0) || 0);
+            await this.showMessage(String(obj.message ?? ""), Number(obj.seconds ?? 0) || 0);
             return undefined;
+        }
+        switch (key) {
+            case "beep": {
+                const secs = Math.round(toNumber(value, 1, 255));
+                await this.sendOrHold("beep", () => this.sendText(`0i${hex4(this.nextSeq())} c4.zr.fr 01 ${hex2(secs)}`));
+                return undefined;
+            }
+            case "backlight": {
+                const level = Math.round(toNumber(value, 0, 100));
+                await this.sendOrHold("backlight", () => this.set(`c4.zr.blb ${hex2(level)}`));
+                return {backlight: level};
+            }
+            case "awake_time": {
+                const secs = Math.round(toNumber(value, 1, 255));
+                await this.sendOrHold("awake_time", () => this.set(`c4.zr.st ${hex2(secs)}`));
+                return {awake_time: secs};
+            }
+            case "volume_bar": {
+                // A moment's overlay, as the Director sends on each volume press: no use once the remote sleeps.
+                const obj = value && typeof value === "object" ? (value as Record<string, unknown>) : {level: value};
+                const level = Math.round(toNumber(obj.level, 0, 100));
+                const head = `c4.ln.sc 0a 0 64 ${hex2(level)} "`;
+                const label = fitLcd((s) => `0i${SEQ0} ${head}${s}"`, sanitize(String(obj.label ?? "Volume")));
+                if (this.awake()) await this.sendText(`0i${hex4(this.nextSeq())} ${head}${label}"`).catch(() => undefined);
+                return undefined;
+            }
         }
         return super.setValue(key, value, meta);
     }
 }
+/** Get replies published as state: name -> [key, boolean]. */
+const READBACK: Record<string, [string, boolean]> = {
+    "c4.zr.blb": ["backlight", false],
+    "c4.zr.st": ["awake_time", false],
+    "c4.zr.kbl": ["key_backlight", false],
+    "c4.zr.ls": ["light_sensor", true],
+    "c4.zr.wom": ["wake_on_motion", true],
+};
+
 /**
  * The SR260's text colour (c4.zr.tc) is one RGB332 byte: red bits 7-5, green
  * 4-2, blue 1-0 (256 colours; it also sets the text brightness). Takes the byte

@@ -1,7 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 
 import {PROFILE_BUTTON, PROFILE_NETWORK} from "../src/core/constants";
-import {rgb332, rgb332Hex} from "../src/devices/remote";
+import {LIST_ICONS, rgb332, rgb332Hex} from "../src/devices/remote";
 import {Rig, tick} from "./rig";
 
 let rig: Rig;
@@ -60,7 +60,7 @@ describe("SR250 LCD rows", () => {
         const from = rig.transport.sent.length;
         rig.ascii(R250, "0t0001 sa c4.zr.mot");
         await tick(1000);
-        const cmds = rig.cmds(from).filter((c) => !c.startsWith("c4.zr.bl"));
+        const cmds = rig.cmds(from).filter((c) => !/^c4\.zr\.\w+$/.test(c));
         expect(cmds[0]).toMatch(/^c4\.zr\.tm [0-9a-f]{2} [0-9a-f]{2} [0-9a-f]{2} 0[1-7]$/);
         expect(cmds[1]).toBe('c4.ln.ri "Bedroom" ""');
         expect(rig.actions(R250)).toContain("motion_wake");
@@ -68,7 +68,7 @@ describe("SR250 LCD rows", () => {
         const n = rig.transport.sent.length;
         rig.ascii(R250, "0t0002 sa c4.zr.mot");
         await tick(100);
-        expect(rig.cmds(n).filter((c) => !c.startsWith("c4.zr.bl"))).toEqual([]);
+        expect(rig.cmds(n).filter((c) => !/^c4\.zr\.\w+$/.test(c))).toEqual([]);
     });
 
     it("commissions the remote and binds cluster 0x0001", async () => {
@@ -316,7 +316,7 @@ describe("a sleeping remote", () => {
     beforeEach(() => tick(60_000));
     const asleep = () => Object.assign(new Error("delivery failed (status 0x66)"), {name: "DeliveryError"});
     const keyPress = (ieee: string) => rig.ascii(ieee, "0t0001 sa c4.zr.bb 10 0000 0000 00000000");
-    const noBattery = (cmds: string[]) => cmds.filter((c) => !c.startsWith("c4.zr.bl"));
+    const noBattery = (cmds: string[]) => cmds.filter((c) => !/^c4\.zr\.\w+$/.test(c));
 
     it("holds rows set while it sleeps and sends them with its next wake", async () => {
         const from = rig.transport.sent.length;
@@ -392,11 +392,35 @@ describe("SR260", () => {
         expect(rig.published.find((p) => p.payload.action === "menu_select")?.payload.action_item).toBe("Lights");
     });
 
-    it("pops a message up and clears it", async () => {
-        await set(R260, "show_message", {message: "Doorbell", seconds: 5});
-        expect(rig.cmds().at(-1)).toBe('c4.ln.dm 5a "Doorbell"');
+    it("pops a message up for its time: c4.ln.dm's byte is seconds, not an icon", async () => {
+        await set(R260, "show_message", {message: "Doorbell", seconds: 5, icon: 0x14});
+        expect(rig.cmds().at(-1)).toBe('c4.ln.dm 05 "Doorbell"');
+        const from = rig.transport.sent.length;
         await tick(5500);
-        expect(rig.cmds().at(-1)).toBe("c4.ln.le");
+        expect(rig.cmds(from)).not.toContain("c4.ln.le"); // the remote takes it down itself
+        await set(R260, "show_message", "Hello");
+        expect(rig.cmds().at(-1)).toBe('c4.ln.dm 5a "Hello"'); // 90 s, as every pop-up had
+        await set(R260, "show_message", {message: "Long", seconds: 600});
+        expect(rig.cmds().at(-1)).toBe('c4.ln.dm ff "Long"');
+        await set(R260, "display_icon", 0x14);
+        await set(R260, "display_message", "Mail");
+        expect(rig.cmds().at(-1)).toBe('c4.ln.dm 5a "Mail"');
+    });
+
+    it("takes menu icons by name as well as by byte", async () => {
+        expect(Object.keys(LIST_ICONS)).toHaveLength(48);
+        expect(Object.values(LIST_ICONS).sort((a, b) => a - b)).toEqual(Array.from({length: 48}, (_, i) => i + 2));
+        await set(R260, "show_list", {title: "Watch", items: ["[star]Lights", "[Light On]Fans", "[garage_closed]Door", "[nope]TV", "[14]Mail"]});
+        rig.ascii(R260, "0ib574 c4.ln.gi 0002 0000 0005 00");
+        await tick(100);
+        expect(rig.texts().at(-1)).toBe('0rb574 000 "\x06Lights" "\x0aFans" "\x1bDoor" "\x01[nope]TV" "\x14Mail"');
+    });
+
+    it("takes a title icon by byte only", async () => {
+        await set(R260, "show_list", {title: "[star]Watch", items: ["a"]});
+        expect(rig.cmds().at(-1)?.endsWith(' "\x81[star]Watch"')).toBe(true);
+        await set(R260, "show_list", {title: "[06]Watch", items: ["a"]});
+        expect(rig.cmds().at(-1)?.endsWith(' "\x06Watch"')).toBe(true);
     });
 
     it("uses its own key map and page keys", async () => {
@@ -538,7 +562,7 @@ describe("screen after a wake or re-join", () => {
             .slice(from)
             .filter((x) => x.nwk === rig.nwk(R260) && x.frame.profile === PROFILE_BUTTON)
             .map((x) => x.text.replace(/^0[sgir][0-9a-f]{4} /, ""))
-            .filter((c) => !c.startsWith("c4.zr.bl"));
+            .filter((c) => !/^c4\.zr\.\w+$/.test(c));
     // Past the start-up commissioning.
     beforeEach(() => tick(60_000));
     const fails = () => Object.assign(new Error("delivery failed (status 0x66)"), {name: "DeliveryError"});
@@ -662,5 +686,80 @@ describe("screen after a wake or re-join", () => {
         rig.ascii(R260, "0t0001 sa c4.zr.mot");
         await tick(20_000);
         expect(sent260(from).map((c) => c.split(" ")[0])).toEqual(["c4.zr.tm", "c4.ln.ri", "c4.ln.sl"]);
+    });
+});
+
+describe("SR260 settings and actions", () => {
+    beforeEach(() => tick(60_000)); // past the start-up commissioning
+    const keyPress = () => rig.ascii(R260, "0t0001 sa c4.zr.bb 10 0000 0000 00000000");
+
+    it("beeps, sets the backlight and awake time at once while awake", async () => {
+        hear(R260);
+        const from = rig.transport.sent.length;
+        expect(await set(R260, "beep", 3)).toBeUndefined();
+        expect(await set(R260, "backlight", 100)).toEqual({backlight: 100});
+        expect(await set(R260, "awake_time", 30)).toEqual({awake_time: 30});
+        expect(rig.texts(from).map((x) => x.slice(0, 2) + x.slice(6))).toEqual(["0i c4.zr.fr 01 03", "0s c4.zr.blb 64", "0s c4.zr.st 1e"]);
+    });
+
+    it("holds them while it sleeps and sends the latest with its next wake", async () => {
+        const from = rig.transport.sent.length;
+        await set(R260, "backlight", 50);
+        await set(R260, "backlight", 80);
+        await set(R260, "beep", 5);
+        expect(rig.cmds(from)).toEqual([]);
+        keyPress();
+        await tick(1_000);
+        expect(rig.cmds(from).filter((c) => !/^c4\.zr\.\w+$/.test(c))).toEqual(['c4.ln.ri "Home" ""', "c4.zr.blb 50", "c4.zr.fr 01 05"]);
+    });
+
+    it("shows the volume bar only while awake", async () => {
+        let from = rig.transport.sent.length;
+        await set(R260, "volume_bar", 40);
+        expect(rig.cmds(from)).toEqual([]);
+        hear(R260);
+        from = rig.transport.sent.length;
+        await set(R260, "volume_bar", 40);
+        await set(R260, "volume_bar", {level: 90, label: "Sonos"});
+        expect(rig.cmds(from)).toEqual(['c4.ln.sc 0a 0 64 28 "Volume"', 'c4.ln.sc 0a 0 64 5a "Sonos"']);
+    });
+
+    it("fits a long volume bar label", async () => {
+        hear(R260);
+        const from = rig.transport.sent.length;
+        await set(R260, "volume_bar", {level: 40, label: "L".repeat(80)});
+        const [cmd] = rig.cmds(from);
+        expect(cmd).toMatch(/^c4\.ln\.sc 0a 0 64 28 "L+"$/);
+        expect(cmd.length).toBeLessThan(80);
+    });
+
+    it("doesn't publish a read-back over a held set", async () => {
+        const backlights = () => rig.published.filter((p) => p.ieee === R260 && "backlight" in p.payload).map((p) => p.payload.backlight);
+        await set(R260, "backlight", 80);
+        rig.ascii(R260, "0r0001 000 c4.zr.blb 46"); // the old level, read before the held set goes out
+        keyPress();
+        await tick(1_000);
+        rig.ascii(R260, "0r0002 000 c4.zr.blb 50");
+        expect(backlights()).toEqual([80]);
+    });
+
+    it("publishes the settings it reads back", () => {
+        rig.ascii(R260, "0r0001 000 c4.zr.blb 46");
+        rig.ascii(R260, "0r0002 000 c4.zr.st 0f");
+        rig.ascii(R260, "0r0003 000 c4.zr.ls 00");
+        rig.ascii(R260, "0r0004 000 c4.zr.wom 01");
+        expect(rig.last(R260)).toMatchObject({backlight: 70, awake_time: 15, light_sensor: false, wake_on_motion: true});
+    });
+
+    it("reads its settings on the first wake after a start, then only the battery", async () => {
+        let from = rig.transport.sent.length;
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(2_000);
+        expect(rig.cmds(from).filter((c) => /^c4\.zr\.\w+$/.test(c))).toEqual(["c4.zr.bl", "c4.zr.blb", "c4.zr.st", "c4.zr.kbl", "c4.zr.ls", "c4.zr.wom"]);
+        await tick(31 * 60_000);
+        from = rig.transport.sent.length;
+        rig.ascii(R260, "0t0002 sa c4.zr.mot");
+        await tick(2_000);
+        expect(rig.cmds(from).filter((c) => /^c4\.zr\.\w+$/.test(c))).toEqual(["c4.zr.bl"]);
     });
 });
