@@ -163,7 +163,8 @@ next to the version (`tools/build-id.mjs`), and list the commits since the last 
 ## Issues
 
 A nightly maintainer loop triages issues, reviews and merges source-only pull requests, fixes issues labelled
-`ready-for-agent`, audits the code and cuts release pull requests; its rules, and what it may never do, are in
+`ready-for-agent`, audits the code and, on Fridays, cuts a release and a release candidate; a pull request that
+changes `src/` merges on a Friday, so a candidate stays unchanged for its week of testing. Its rules, and what it may never do, are in
 `docs/agents/maintainer-loop.md`, and it logs each run on the issue labelled `maintainer-log`.
 
 - Labels: `bug`, `enhancement`, `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`,
