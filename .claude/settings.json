@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Bash(gh api *pending_deployments*)",
+      "Bash(gh api *environments*)",
+      "Bash(gh api *rulesets*)",
+      "Bash(gh secret *)",
+      "Bash(gh variable *)",
+      "Bash(gh repo edit *)",
+      "Bash(gh release delete *)",
+      "Bash(git push *--force*)",
+      "Bash(git push *origin main*)",
+      "Bash(git push *origin HEAD:main*)",
+      "PowerShell(gh api *pending_deployments*)",
+      "PowerShell(gh api *environments*)",
+      "PowerShell(gh api *rulesets*)",
+      "PowerShell(gh secret *)",
+      "PowerShell(gh variable *)",
+      "PowerShell(gh repo edit *)",
+      "PowerShell(gh release delete *)",
+      "PowerShell(git push *--force*)",
+      "PowerShell(git push *origin main*)",
+      "PowerShell(git push *origin HEAD:main*)"
+    ]
+  }
+}

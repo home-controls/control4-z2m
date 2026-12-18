@@ -152,13 +152,19 @@ breaking change to the `/set` keys, topics or the Home Assistant contract.
    published, so a release ships exactly the code that was tested; CI refuses anything else
    (`tools/release-check.mjs`). Its notes list every change since the last full release, as the candidate's do.
 
-A merge to `main` that raises the version publishes it (`.github/workflows/release.yml`, after CI passes):
+A merge to `main` that raises the version publishes it (`.github/workflows/release.yml`) once CI passes and the
+maintainer approves the deployment: a release candidate waits in the `release-candidate` environment, a release in
+`production`, so nothing ships, whoever merged it, until the maintainer says so. Publishing is then:
 tag `v<version>`, titled "control4-z2m <version>", with `control4-z2m.zip`, both `.mjs` files and
 `SHA256SUMS`. The notes give the build id, a hash of the two files that the extension reports in its status
 next to the version (`tools/build-id.mjs`), and list the commits since the last release. Releases before 0.2.0 were named `build-<id>` only. The newest is always at
 `https://github.com/home-controls/control4-z2m/releases/latest/download/control4-z2m.zip`.
 
 ## Issues
+
+A nightly maintainer loop triages issues, reviews and merges source-only pull requests, fixes issues labelled
+`ready-for-agent`, audits the code and cuts release pull requests; its rules, and what it may never do, are in
+`docs/agents/maintainer-loop.md`, and it logs each run on the issue labelled `maintainer-log`.
 
 - Labels: `bug`, `enhancement`, `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`,
   `wontfix`, and `wayfinder:map` / `wayfinder:task` / `wayfinder:research` for planned work.

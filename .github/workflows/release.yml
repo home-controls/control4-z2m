@@ -1,9 +1,13 @@
 # A release: a push to main whose package.json version has no GitHub release yet publishes one (CONTRIBUTING.md,
 # ADR 0008). A release pull request raises the version and commits dist/ as a fresh build; its merge gets here.
 #   1. runs CI on GitHub's hosted runners (never the self-hosted one)
-#   2. tags v<version>, titled "control4-z2m <version>", with the build id the extension reports in its status
-#      (tools/build-id.mjs) in the notes; a version like 0.4.2-rc.1 is published as a pre-release, which the
-#      latest-release link skips
+#   2. finds whether the version is new, and which gate it waits at: a version like 0.4.2-rc.1 is a release
+#      candidate (environment release-candidate), any other a release (environment production)
+#   3. once the maintainer approves that environment's deployment, tags v<version>, titled "control4-z2m <version>",
+#      with the build id the extension reports in its status (tools/build-id.mjs) in the notes; a release candidate
+#      is published as a pre-release, which the latest-release link skips
+# Control4 Studio installs from these releases, so the approval is the deploy: whoever merges a release pull request,
+# nothing ships until the maintainer approves it (docs/agents/maintainer-loop.md). Both environments allow main only.
 # A push that leaves the version alone publishes nothing; if it changed dist/ anyway (a push that skipped the pull
 # request), the publish job fails. Run by hand (Actions, Release, Run workflow) on main it does the same.
 name: Release
@@ -30,20 +34,25 @@ jobs:
     secrets:
       PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
 
-  publish:
-    name: Publish
+  # Read-only, and never waits for approval: a push that publishes nothing (most of them) asks no one for anything.
+  plan:
+    name: Find the release
     needs: ci
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      id: ${{ steps.build.outputs.id }}
+      new: ${{ steps.build.outputs.new }}
+      environment: ${{ steps.build.outputs.environment }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0 # the notes list the commits since the last release
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -55,6 +64,10 @@ jobs:
           id=$(node tools/build-id.mjs)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "id=$id" >> "$GITHUB_OUTPUT"
+          case "$version" in
+            *-*) echo "environment=release-candidate" >> "$GITHUB_OUTPUT" ;;
+            *) echo "environment=production" >> "$GITHUB_OUTPUT" ;;
+          esac
           if gh release view "v$version" > /dev/null 2>&1; then
             # The notes name the build that version shipped; a different build means dist/
             # changed without a raised version.
@@ -69,8 +82,24 @@ jobs:
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
 
+  # Waits for the maintainer to approve the environment's deployment (the run's page, Review deployments).
+  publish:
+    name: Publish
+    needs: plan
+    if: needs.plan.outputs.new == 'true'
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.plan.outputs.environment }}
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the notes list the commits since the last release
+
       - name: Package
-        if: steps.build.outputs.new == 'true'
         run: |
           mkdir -p out
           cp dist/external_extensions/control4.mjs out/control4-extension.mjs
@@ -79,10 +108,9 @@ jobs:
           (cd out && sha256sum control4-z2m.zip control4-extension.mjs control4-converter.mjs > SHA256SUMS)
 
       - name: Publish
-        if: steps.build.outputs.new == 'true'
         env:
-          ID: ${{ steps.build.outputs.id }}
-          VERSION: ${{ steps.build.outputs.version }}
+          ID: ${{ needs.plan.outputs.id }}
+          VERSION: ${{ needs.plan.outputs.version }}
           REPO: ${{ github.repository }}
         run: |
           # Changes since the last full release, so a release candidate and its release both list everything new.
