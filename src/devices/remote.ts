@@ -41,6 +41,12 @@ export const DEFAULT_ROOM = "Home";
 const LOCALE = "en_US";
 const WAKE_REFRESH_MIN = 5_000;
 /**
+ * How long after a wake, a key or a re-join a controller read still refreshes the screen. The read
+ * came 0.1-34 s after a wake (2026-11-28); with none of them that recent, it is the read that comes
+ * with each check-in (about every 10.6 minutes), while the screen is off (#95).
+ */
+const READ_REFRESH_WINDOW = 60_000;
+/**
  * The gaps before each try of a wake's clock, rows and open menu: right at a
  * wake the first sends can fail at once (DELIVERY_FAILED) while the remote
  * re-joins, so an undelivered refresh goes out again about 1.5, 5.5 and 13.5 s
@@ -211,6 +217,9 @@ export class Remote extends C4Device {
     private lastRefresh = Number.NEGATIVE_INFINITY;
     private refreshing = false;
     private lastWake = Number.NEGATIVE_INFINITY;
+    /** The last wake or key, and the last re-join (announce): a controller read soon after one refreshes the screen. */
+    private lastActive = Number.NEGATIVE_INFINITY;
+    private lastRejoin = Number.NEGATIVE_INFINITY;
     private lastDiag = Number.NEGATIVE_INFINITY;
     private bootstrapped = false;
     /** Sends (beep, backlight, awake time) asked for while the remote slept, by key: they go out with its next wake. */
@@ -425,7 +434,10 @@ export class Remote extends C4Device {
         // What the Director does on wake: re-push the clock and the rows.
         const key = (data[0] ?? "").toLowerCase();
         if (ns === "c4.zr.bb" && key in this.pageKeys) this.pageList(this.pageKeys[key]);
-        if (ns === "c4.zr.mot" || ns === "c4.zr.bb") this.diagPoll();
+        if (ns === "c4.zr.mot" || ns === "c4.zr.bb") {
+            this.lastActive = this.ctx.now();
+            this.diagPoll();
+        }
         if (ns === "c4.zr.mot") {
             this.lastWake = this.ctx.now();
             this.wakeRefresh({sendTime: true});
@@ -437,13 +449,21 @@ export class Remote extends C4Device {
      * on a wake after a few minutes asleep, with no announce): then its screen says
      * "rejoining network" until the clock and rows come again, and it has dropped any open
      * menu. So the read refreshes the screen, inside the wake debounce, unless a refresh is
-     * already under way.
+     * already under way. It also reads them with every check-in, asleep with its screen off:
+     * a read with no wake, key or re-join in the last READ_REFRESH_WINDOW sends nothing, and
+     * the next wake refreshes the screen.
      */
     override onControllerRead(): void {
         if (this.refreshing) return;
         // Usually a second after the motion wake: that wake is when the screen was last lost.
         const now = this.ctx.now();
+        if (now - Math.max(this.lastActive, this.lastRejoin) > READ_REFRESH_WINDOW) return;
         this.wakeRefresh({sendTime: true, force: true, wokeAt: now - this.lastWake < WAKE_REFRESH_MIN ? this.lastWake : now});
+    }
+
+    /** It announced itself: it re-joined, so the controller read that follows refreshes the screen. */
+    override noteRejoined(): void {
+        this.lastRejoin = this.ctx.now();
     }
 
     /**
