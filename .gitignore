@@ -3,3 +3,7 @@ coverage/
 *.log
 .DS_Store
 .venv/
+
+# Claude Code: the shared settings are committed, the rest is per machine
+.claude/*
+!.claude/settings.json

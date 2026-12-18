@@ -43,6 +43,11 @@ The seven default triage labels, plus `wayfinder:map|task|research|prototype|gri
 
 Single-context: `GLOSSARY.md` at the root, ADRs in `docs/adr/`. See `docs/agents/domain.md`.
 
+### Maintainer loop
+
+A nightly run triages, reviews, merges, fixes, audits and cuts releases; releases ship only once the maintainer
+approves them. Its rules and its Never list are in `docs/agents/maintainer-loop.md`.
+
 ### External peers
 
 `claude` mode: the external seat is the claude CLI on claude-opus-5-5 at high effort. See `docs/agents/cross-model.json`.
