@@ -69,11 +69,16 @@ Squash-merge a source-only pull request (ADR 0008) when all hold:
 - if it changes `contract/home-assistant.json`, its body says what changed for the blueprints, and it links the
   control4-studio pull request when a blueprint needs one.
 
+A pull request that changes `src/` waits for release night and merges in step 6, on the same terms, after the
+week's release is cut. A release may only promote a candidate while `src/` is unchanged since it was published
+(`tools/release-check.mjs`), so `src/` stays still between Fridays. Any other pull request (tests, docs, tools,
+workflows the **Never** list allows) merges here on any night.
+
 Dependabot pull requests merge on the same terms; one that moves zigbee-herdsman or its converters is
 `ready-for-human`.
 
 The loop never merges its own pull request in the run that opened it: step 5 comes after this one, so the next
-run reviews it fresh in step 3 and merges it here if that review is clean.
+run reviews it fresh in step 3 and merges it here, or in step 6 on release night, if that review is clean.
 
 ### 5. Fix
 
@@ -88,14 +93,21 @@ Take up to three `ready-for-agent` issues, oldest first, skipping any with an op
 
 An issue that turns out not to be fixable from a test: comment why, relabel `ready-for-human`.
 
-### 6. Releases
+### 6. Releases (Fridays)
 
-- **Release candidate.** When `main` has merged source changes that no release carries, no release pull request is
-  open, and nothing labelled `bug` was merged in the last 24 hours (let fixes settle a day): `npm run release -- rc`,
-  push, open the pull request, and merge it when CI is green. Its publish then waits for the maintainer. Patch for
-  fixes, minor when a feature merged, never major without the maintainer asking.
-- **Release.** When the newest release candidate was published 7 or more days ago, `src/` hasn't changed since it, and
-  no open issue reports a problem with it: `npm run release -- final`, the same way.
+Release night is Friday's run. If no run happened on a Friday, the next run is release night; the log (step 8) shows
+which runs did step 6. On other nights this step only logs release runs waiting for approval.
+
+On release night, in this order:
+1. **Release.** When the newest release candidate was published 7 or more days ago, `src/` hasn't changed since it,
+   and no open issue reports a problem with it: `npm run release -- final`, push, open the pull request, and merge
+   it when CI is green. Its publish then waits for the maintainer. A candidate the maintainer hasn't approved yet
+   has no tag and can't be promoted: skip this, and say so in the log.
+2. **Merge the week's source.** Merge each pull request that changes `src/` and meets step 4's terms, oldest first.
+3. **Release candidate.** When `main` now has source changes that no release carries, and no release pull request
+   is open: `npm run release -- rc`, the same way. It carries the week's merged pull requests; list them in its
+   body. Patch for fixes, minor when a feature merged, never major without the maintainer asking.
+
 - A release run waiting for approval: mention it in the log (step 8) with a link to the run. Never more.
 - A deployment the maintainer rejected: cut nothing more until a maintainer comment on that release's pull request
   says what to do.
@@ -114,7 +126,8 @@ anything waiting on the maintainer first. Two to fifteen lines. A run that did n
 
 ## Limits
 
-Three fix pull requests and one release pull request a run. When a run is at a limit, the rest waits for the next
+Three fix pull requests a run, and two release pull requests on release night (a release, then a candidate),
+none on other nights. When a run is at a limit, the rest waits for the next
 one. When unsure whether something is allowed, it isn't: label it `ready-for-human` and say why in the log.
 
 ## Running it

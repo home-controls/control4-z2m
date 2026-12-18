@@ -45,8 +45,8 @@ Single-context: `GLOSSARY.md` at the root, ADRs in `docs/adr/`. See `docs/agents
 
 ### Maintainer loop
 
-A nightly run triages, reviews, merges, fixes, audits and cuts releases; releases ship only once the maintainer
-approves them. Its rules and its Never list are in `docs/agents/maintainer-loop.md`.
+A nightly run triages, reviews, merges, fixes and audits; on Fridays it merges the week's `src/` changes and cuts
+that week's release candidate, after promoting last week's. Releases ship only once the maintainer approves them. Its rules and its Never list are in `docs/agents/maintainer-loop.md`.
 
 ### External peers
 
