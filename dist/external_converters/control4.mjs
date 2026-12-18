@@ -1,4 +1,4 @@
-// control4-z2m 0.5.0 - Zigbee2MQTT external converter
+// control4-z2m 0.6.0-rc.1 - Zigbee2MQTT external converter
 // Generated from src/ by tools/build.mjs - edit the TypeScript, not this file.
 
 
@@ -118,6 +118,14 @@ function kcButtonNumber(wire, layout) {
     return i >= 0 ? i + 1 : layout.wires.length + wire + 1;
   }
   return layout.numbering === "pairs" ? (wire >> 1) + 1 : wire + 1;
+}
+function kcButtonSpan(wire, wires) {
+  const i = wires ? wires.indexOf(wire) : -1;
+  if (!wires || i < 0) return 1;
+  return Math.max(1, Math.min(3, (wires[i + 1] ?? KC_POSITIONS) - wire));
+}
+function kcLedSlot(wire, wires) {
+  return wire + (kcButtonSpan(wire, wires) - 1 >> 1);
 }
 var POWER_KEYS = ["power", "voltage", "current", "power_apparent", "power_factor", "energy"];
 var SR250_BUTTONS = {
@@ -768,10 +776,11 @@ function kcKeypadExposes(layout, extraButtons = []) {
     ledMode(`led_${slot + 1}_mode`, `${label} mode`)
   );
   if (wires) {
-    wires.forEach((w, i) => {
+    wires.forEach((w) => {
       const n = kcButtonNumber(w, layout);
-      const span = Math.max(1, Math.min(3, (wires[i + 1] ?? KC_POSITIONS) - w));
-      for (let k = 0; k < span && w + k < KC_LED_SLOTS; k++) add(w + k, k === 0 ? `Button ${n} LED` : `Button ${n} LED ${k + 1} (slot ${w + k + 1})`);
+      const led = kcLedSlot(w, wires);
+      for (let k = 0; k < kcButtonSpan(w, wires) && w + k < KC_LED_SLOTS; k++)
+        add(w + k, w + k === led ? `Button ${n} LED` : `Button ${n} LED ${k + 1} (slot ${w + k + 1})`);
     });
   } else {
     for (let slot = 0; slot < KC_LED_SLOTS; slot++) add(slot, `LED ${slot + 1}`);
@@ -810,7 +819,16 @@ function remoteFamily(buttons, sr260) {
     e.text("active_source", ea.STATE_SET).withLabel("LCD source").withDescription("Row 2 of the LCD (c4.ln.ri)")
   ];
   if (sr260) {
-    exposes.push(e.text("display_message", ea.STATE_SET).withLabel("LCD message").withDescription("Pop-up message (empty clears it)"));
+    exposes.push(e.text("display_message", ea.STATE_SET).withLabel("LCD message").withDescription("Pop-up message for 90 s (empty clears it)"));
+    exposes.push(
+      e.numeric("beep", ea.SET).withUnit("s").withValueMin(1).withValueMax(255).withLabel("Beep").withDescription("Beep for this many seconds (to find the remote); a sleeping remote beeps at its next wake"),
+      e.numeric("backlight", ea.STATE_SET).withValueMin(0).withValueMax(100).withLabel("Screen backlight").withDescription("Screen brightness 0-100 (c4.zr.blb); the remote's default is 70").withCategory("config"),
+      e.numeric("awake_time", ea.STATE_SET).withUnit("s").withValueMin(1).withValueMax(255).withLabel("Awake time").withDescription("How long the screen stays on after the last touch (c4.zr.st); the remote's default is 15 s, Control4 offers up to 90").withCategory("config"),
+      e.numeric("volume_bar", ea.SET).withValueMin(0).withValueMax(100).withLabel("Volume bar").withDescription("Show the volume bar at this level for a moment (or {level, label}); only while the remote is awake, as on a volume press"),
+      e.numeric("key_backlight", ea.STATE).withValueMin(0).withValueMax(100).withLabel("Key backlight").withDescription("Read from the remote after each start (c4.zr.kbl)").withCategory("diagnostic"),
+      e.binary("light_sensor", ea.STATE, true, false).withLabel("Light sensor").withDescription("Whether its ambient light sensor is on (c4.zr.ls), read after each start").withCategory("diagnostic"),
+      e.binary("wake_on_motion", ea.STATE, true, false).withLabel("Wake on motion").withDescription("Whether picking it up wakes it (c4.zr.wom), read after each start").withCategory("diagnostic")
+    );
     exposes.push(
       e.text("text_color", ea.STATE_SET).withLabel("Text colour").withDescription(
         "#RRGGBB (or a palette name, or the 0-255 byte), matched to the remote's 256 colours (c4.zr.tc); empty stops re-sending it, and the remote keeps the last colour it was sent"
@@ -819,7 +837,7 @@ function remoteFamily(buttons, sr260) {
   }
   return {
     exposes,
-    keys: [...REMOTE_KEYS, ...sr260 ? ["show_message", "text_color"] : []],
+    keys: [...REMOTE_KEYS, ...sr260 ? ["show_message", "text_color", "beep", "backlight", "awake_time", "volume_bar"] : []],
     options: [e.text("lcd_default_room", ea.SET).withDescription("Room shown on the LCD until room_name is set (default: Home)")]
   };
 }

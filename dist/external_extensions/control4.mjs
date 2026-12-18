@@ -1,4 +1,4 @@
-// control4-z2m 0.5.0 - Zigbee2MQTT external extension
+// control4-z2m 0.6.0-rc.1 - Zigbee2MQTT external extension
 // Generated from src/ by tools/build.mjs - edit the TypeScript, not this file.
 
 
@@ -195,6 +195,14 @@ function kcWireOf(n, layout) {
   if (n < 1) return void 0;
   if (layout.numbering === "fitted" && layout.wires) return n <= layout.wires.length ? layout.wires[n - 1] : n - layout.wires.length - 1;
   return layout.numbering === "pairs" ? (n - 1) * 2 : n - 1;
+}
+function kcButtonSpan(wire, wires) {
+  const i = wires ? wires.indexOf(wire) : -1;
+  if (!wires || i < 0) return 1;
+  return Math.max(1, Math.min(3, (wires[i + 1] ?? KC_POSITIONS) - wire));
+}
+function kcLedSlot(wire, wires) {
+  return wire + (kcButtonSpan(wire, wires) - 1 >> 1);
 }
 var POWER_KEYS = ["power", "voltage", "current", "power_apparent", "power_factor", "energy"];
 var SR250_BUTTONS = {
@@ -3454,6 +3462,10 @@ var FadeHold = class {
   fade;
   /** The fade that arrived last: its target and the report that said so. */
   landed;
+  /** A fade of ours is under way (sent, or waiting to be). */
+  busy() {
+    return this.fade !== void 0;
+  }
   /** The level the load last reported (0-254) while a fade of ours runs; undefined otherwise. */
   current() {
     return this.fade?.held;
@@ -3809,6 +3821,8 @@ var ENERGY_RAW_KEY = "energy_raw";
 var ENERGY_OFFSET_KEY = "energy_offset";
 var PowerSensor = class _PowerSensor extends Poller {
   lastTrigger = Number.NEGATIVE_INFINITY;
+  /** Told of each reading a poll brings back (not those in a c4.dmx.ls announcement, which lag the level). */
+  onPolled;
   constructor(dev) {
     super(dev, 3e4, 2e4, "power_poll");
   }
@@ -3850,7 +3864,10 @@ var PowerSensor = class _PowerSensor extends Poller {
     return true;
   }
   accept(fields) {
-    return this.publishReading(fields);
+    if (!this.publishReading(fields)) return false;
+    const reading = _PowerSensor.parse(fields);
+    if (reading) this.onPolled?.(reading);
+    return true;
   }
   /** Read power right after a load change (debounced, after the ramp settles). */
   pollSoon() {
@@ -4951,6 +4968,7 @@ var PaddleDevice = class extends Gen3Device {
   }
 };
 var APD_FADE_SETTLE = 2e3;
+var POWER_STATE_QUIET = 15e3;
 var PHASES = { 0: "none", 1: "forward", 2: "reverse" };
 function phaseName(hex) {
   const code = parseHex(hex);
@@ -4977,8 +4995,14 @@ var DimmerLoad = class {
     });
     this.tv = new TvParams(dev, APD120_TV_PARAMS);
     this.load = new LoadControl(dev, {
-      onMove: (s, level) => this.hold.begin(level, s),
-      onSent: (delivered) => void this.hold.sent(delivered),
+      onMove: (s, level) => {
+        this.lastActivity = dev.ctx.now();
+        this.hold.begin(level, s);
+      },
+      onSent: (delivered) => {
+        this.lastActivity = dev.ctx.now();
+        void this.hold.sent(delivered);
+      },
       // Its `rtl` time is this move's own length (tested on the APD120 2026-11-07).
       hardwareFade: "move",
       clampPct: (pct) => this.tv.clampPct(pct),
@@ -4995,6 +5019,8 @@ var DimmerLoad = class {
   hold;
   tv;
   load;
+  /** When the load last moved: its last level report, or a move of ours. */
+  lastActivity = Number.NEGATIVE_INFINITY;
   /** Its `c4.dm.is`: the tv table in slot order (00-0a), one Get for the lot. */
   tableRead() {
     return {
@@ -5043,9 +5069,25 @@ var DimmerLoad = class {
   onLightState(fields) {
     const pct = parseHex(fields[2]);
     if (pct === void 0) return false;
+    this.lastActivity = this.dev.ctx.now();
     const level = this.hold.report(pctToBrightness(pct));
     if (level !== void 0) this.applyLevel(level);
     return true;
+  }
+  /**
+   * A polled power reading that shows the load drawing current while it is shown off
+   * means the load is on. `c4.dmx.ls` can't be read, so a state saved before a restart
+   * (or a lost report) would otherwise stay wrong until the load next moves: a field
+   * report showed a KD120 off for 20 minutes while it drew 46 W. Only off -> on: no
+   * current is no proof of off (a failed lamp draws none either). Not while the load
+   * moves, and not soon after, while the power fields still lag the level.
+   */
+  onPolledPower(reading) {
+    if (this.dev.state().state === "ON") return;
+    if (reading.current <= 0 || reading.power_apparent <= 0) return;
+    if (this.hold.busy() || this.dev.ctx.now() - this.lastActivity < POWER_STATE_QUIET) return;
+    this.dev.log.info(`Control4 ${this.dev.name}: its load draws ${reading.power} W (${reading.current} A) while shown off: shown on`);
+    this.dev.publish({ state: "ON" });
   }
   applyLevel(level) {
     this.load.noteLevel(level);
@@ -5074,6 +5116,10 @@ var Apd120 = class extends PaddleDevice {
   /** The FPD120 runs on this class, its reboot untested. */
   remoteReboot = !REBOOT_UNTESTED.has(this.model);
   dimmer = new DimmerLoad(this);
+  constructor(...args) {
+    super(...args);
+    if (this.pwr) this.pwr.onPolled = (reading) => this.dimmer.onPolledPower(reading);
+  }
   get load() {
     return this.dimmer.load;
   }
@@ -5282,12 +5328,15 @@ var Kc120277 = class extends Gen3Device {
         dmStored: () => ["000000", "000000"],
         loadOn: () => void 0,
         verifyDm: () => void 0,
-        // A button's LED is the slot of the wire it reports.
+        // A button's LED is halfway down it: the slot of the wire it reports, a triple-height one's next.
         ledsOf: (name) => {
           const n = buttonNumberOf(name);
           if (n === void 0) return void 0;
-          const wire = kcWireOf(n, this.layout());
-          return wire !== void 0 && wire < KC_LED_SLOTS ? [wire] : void 0;
+          const layout = this.layout();
+          const wire = kcWireOf(n, layout);
+          if (wire === void 0) return void 0;
+          const slot = kcLedSlot(wire, layout.wires);
+          return slot < KC_LED_SLOTS ? [slot] : void 0;
         },
         // Control4 provisions a keypad's button LEDs push/release.
         ledMode: (slot) => this.led.mode(slot) ?? "push_release",
@@ -5447,6 +5496,7 @@ var Kd120 = class extends Kc120277 {
     super(...args);
     this.pwr = new PowerSensor(this);
     this.dimmer = new DimmerLoad(this);
+    this.pwr.onPolled = (reading) => this.dimmer.onPolledPower(reading);
   }
   get load() {
     return this.dimmer.load;
@@ -5580,17 +5630,68 @@ function fitLcd(build, text) {
   while (s && buildFrame(build(s)).length > LCD_MAX_FRAME) s = s.slice(0, -1);
   return s;
 }
-var DM_DEFAULT_ICON = 90;
+var DM_DEFAULT_SECONDS = 90;
 var GET_BLOCKED = ["rst", "rb", "reset", "fw", "boot", "erase", "fac"];
 var GET_ALLOWED = ["c4.sy.fwv"];
 var SR250_GI_TEMPLATE = "0r{seq} 000 {n} {items}";
 var SR260_GI_TEMPLATE = "0r{seq} 000 {items}";
 var GI_ITEM_TEMPLATE = '"{icon}{label}"';
-var GLYPH = /^\[([0-9a-fA-F]{2})\]/;
-function splitGlyph(text) {
+var LIST_ICONS = {
+  right_arrow: 2,
+  check: 3,
+  info: 4,
+  warning: 5,
+  star: 6,
+  dot: 7,
+  dash: 8,
+  music: 9,
+  light_on: 10,
+  light_off: 11,
+  fan_on: 12,
+  fan_off: 13,
+  fireplace_on: 14,
+  fireplace_off: 15,
+  fountain_on: 16,
+  fountain_off: 17,
+  irrigation_on: 18,
+  irrigation_off: 19,
+  contact_open: 20,
+  contact_closed: 21,
+  unlocked: 22,
+  locked: 23,
+  door_open: 24,
+  door_closed: 25,
+  garage_open: 26,
+  garage_closed: 27,
+  fence_open: 28,
+  fence_closed: 29,
+  window_open: 30,
+  window_closed: 31,
+  curtains_open: 32,
+  curtains_closed: 33,
+  blinds_up: 34,
+  blinds_down: 35,
+  lift_up: 36,
+  lift_down: 37,
+  screen_up: 38,
+  screen_down: 39,
+  glass_broken: 40,
+  glass_not_broken: 41,
+  sensor_active_1: 42,
+  sensor_inactive_1: 43,
+  sensor_active_2: 44,
+  sensor_inactive_2: 45,
+  circle_check: 46,
+  circle: 47,
+  light_dot_on: 48,
+  light_dot_off: 49
+};
+var GLYPH = /^\[([^\]]+)\]/;
+function splitGlyph(text, names = true) {
   const m = GLYPH.exec(text);
   if (!m) return [void 0, text];
-  return [Number.parseInt(m[1], 16), text.slice(m[0].length)];
+  const code = /^[0-9a-f]{2}$/i.test(m[1]) ? Number.parseInt(m[1], 16) : names ? LIST_ICONS[m[1].trim().toLowerCase().replace(/[\s_-]+/g, "_")] : void 0;
+  return code === void 0 ? [void 0, text] : [code, text.slice(m[0].length)];
 }
 function format(template, fields) {
   return template.replace(/\{(\w+)\}/g, (whole, name) => {
@@ -5617,6 +5718,11 @@ var Remote = class extends C4Device {
   lastWake = Number.NEGATIVE_INFINITY;
   lastDiag = Number.NEGATIVE_INFINITY;
   bootstrapped = false;
+  /** Sends (beep, backlight, awake time) asked for while the remote slept, by key: they go out with its next wake. */
+  held = /* @__PURE__ */ new Map();
+  /** The Gets the first diagnostic poll after a start sends; later ones (every 30 minutes) read only the battery. */
+  diagGets = ["c4.zr.bl"];
+  diagRead = false;
   start(hotLoad = false) {
     if (this.bootstrapped) return;
     this.bootstrapped = true;
@@ -5652,6 +5758,32 @@ var Remote = class extends C4Device {
     this.log.debug(`Control4 ${this.name}: ${what} held for the remote's next wake (nothing heard from it for ${AWAKE_FOR / 1e3} s)`);
     return true;
   }
+  /** `send` now when the remote is awake; otherwise (or when it fails) at its next wake, the latest per `key`. */
+  async sendOrHold(key, send) {
+    if (this.awake()) {
+      try {
+        await send();
+        return;
+      } catch (error) {
+        if (!isDeliveryFailure(error)) throw error;
+      }
+    }
+    this.held.set(key, send);
+    this.screenPending = true;
+    this.log.debug(`Control4 ${this.name}: ${key} held for the remote's next wake`);
+  }
+  /** The held sends; one that fails again stays held. */
+  async sendHeld() {
+    for (const [key, send] of this.held) {
+      try {
+        await send();
+        if (this.held.get(key) === send) this.held.delete(key);
+      } catch (error) {
+        this.log.debug(`Control4 ${this.name}: held ${key} failed: ${error}`);
+        return;
+      }
+    }
+  }
   /** Push the cached rows; false when the remote did not take it (re-sent on wake). */
   async pushRoomInfo() {
     try {
@@ -5675,9 +5807,11 @@ var Remote = class extends C4Device {
   async clearDisplay() {
     await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.le`);
   }
-  async displayMessage(message, icon = DM_DEFAULT_ICON) {
-    const text = fitLcd((s) => `0i${SEQ0} c4.ln.dm ${hex2(icon)} "${s}"`, sanitize(message));
-    await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.dm ${hex2(icon)} "${text}"`);
+  /** A pop-up for `seconds` (1-255; the remote takes it down itself). */
+  async displayMessage(message, seconds = DM_DEFAULT_SECONDS) {
+    const secs = Math.max(1, Math.min(255, Math.round(seconds)));
+    const text = fitLcd((s) => `0i${SEQ0} c4.ln.dm ${hex2(secs)} "${s}"`, sanitize(message));
+    await this.sendText(`0i${hex4(this.nextSeq())} c4.ln.dm ${hex2(secs)} "${text}"`);
   }
   // -- commissioning -------------------------------------------------------------
   async bootstrap() {
@@ -5720,8 +5854,11 @@ var Remote = class extends C4Device {
         return;
       }
     }
-    if (frame2.kind === "reply" && t.length >= 4 && t[1] === "000" && t[2] === "c4.zr.bl") {
-      this.setBattery(parseHex(t[3]));
+    if (frame2.kind === "reply" && t.length >= 4 && t[1] === "000") {
+      if (t[2] === "c4.zr.bl") this.setBattery(parseHex(t[3]));
+      const read = READBACK[t[2]];
+      const v = parseHex(t[3]);
+      if (read && v !== void 0 && !this.held.has(read[0])) this.publish({ [read[0]]: read[1] ? v !== 0 : v });
     }
     super.handleAscii(frame2);
   }
@@ -5806,6 +5943,7 @@ var Remote = class extends C4Device {
             if (delay) await this.sleep(delay);
             if (!this.alive) return;
             rows ||= await this.refreshRows(opts.sendTime);
+            if (rows) await this.sendHeld();
             if (rows && await this.reshowMenu(wokeAt)) return;
           }
         } finally {
@@ -5851,7 +5989,10 @@ var Remote = class extends C4Device {
     if (now - this.lastDiag < DIAG_POLL) return;
     this.lastDiag = now;
     this.spawn(
-      this.sendText(`0g${hex4(this.nextSeq())} c4.zr.bl`).catch(() => {
+      (async () => {
+        for (const name of this.diagRead ? ["c4.zr.bl"] : this.diagGets) await this.sendText(`0g${hex4(this.nextSeq())} ${name}`);
+        this.diagRead = true;
+      })().catch(() => {
         this.lastDiag = Number.NEGATIVE_INFINITY;
       })
     );
@@ -6026,7 +6167,7 @@ var Remote = class extends C4Device {
       case "display_message": {
         const text = String(value ?? "");
         if (!text) await this.clearDisplay();
-        else await this.displayMessage(text, Number(this.setting("display_icon", DM_DEFAULT_ICON)) & 255);
+        else await this.displayMessage(text);
         return { display_message: text };
       }
       case "display_icon": {
@@ -6066,11 +6207,11 @@ var Sr260 = class extends Remote {
   buttons = SR260_BUTTONS;
   pageKeys = { "09": -1, "0a": 1 };
   giTemplate = SR260_GI_TEMPLATE;
-  messageTimer;
-  /** Titles / items may start with a `[xx]` glyph code from the icon table. */
+  diagGets = ["c4.zr.bl", "c4.zr.blb", "c4.zr.st", "c4.zr.kbl", "c4.zr.ls", "c4.zr.wom"];
+  /** A title may start with a `[xx]` icon byte; items also take an icon name (LIST_ICONS). */
   async showListFromPayload(data) {
     const tag = listTag(data.tag);
-    const [titleIcon, title] = splitGlyph(String(data.title ?? ""));
+    const [titleIcon, title] = splitGlyph(String(data.title ?? ""), false);
     const raw = data.items;
     const rawItems = Array.isArray(raw) ? raw.map((x) => String(x ?? "")) : String(raw ?? "").split("|");
     const icons = [];
@@ -6082,25 +6223,16 @@ var Sr260 = class extends Remote {
     await this.showList(title, labels, Number(data.selected_index ?? 0), { titleIcon: titleIcon ?? 129, tag });
     if (this.menu && icons.some((g) => g !== void 0)) this.menu.icons = icons;
   }
-  async showMessage(message, icon, seconds) {
-    this.cancel(this.messageTimer);
-    this.messageTimer = void 0;
+  /** A pop-up for `seconds` (0: the default 90 s); the remote takes it down itself. */
+  async showMessage(message, seconds) {
     if (!message) {
       await this.clearDisplay();
       return;
     }
     try {
-      await this.displayMessage(message, icon === void 0 ? DM_DEFAULT_ICON : icon & 255);
+      await this.displayMessage(message, seconds > 0 ? seconds : DM_DEFAULT_SECONDS);
     } catch (error) {
       this.log.warning(`Control4 ${this.name}: message undelivered (${error})`);
-      return;
-    }
-    if (seconds > 0) {
-      this.messageTimer = this.after(seconds * 1e3, async () => {
-        this.messageTimer = void 0;
-        if (this.menu) return;
-        await this.clearDisplay().catch(() => void 0);
-      });
     }
   }
   /**
@@ -6132,11 +6264,43 @@ var Sr260 = class extends Remote {
     }
     if (key === "show_message") {
       const obj = value && typeof value === "object" ? value : { message: value };
-      await this.showMessage(String(obj.message ?? ""), obj.icon === void 0 ? void 0 : Number(obj.icon), Number(obj.seconds ?? 0) || 0);
+      await this.showMessage(String(obj.message ?? ""), Number(obj.seconds ?? 0) || 0);
       return void 0;
+    }
+    switch (key) {
+      case "beep": {
+        const secs = Math.round(toNumber(value, 1, 255));
+        await this.sendOrHold("beep", () => this.sendText(`0i${hex4(this.nextSeq())} c4.zr.fr 01 ${hex2(secs)}`));
+        return void 0;
+      }
+      case "backlight": {
+        const level = Math.round(toNumber(value, 0, 100));
+        await this.sendOrHold("backlight", () => this.set(`c4.zr.blb ${hex2(level)}`));
+        return { backlight: level };
+      }
+      case "awake_time": {
+        const secs = Math.round(toNumber(value, 1, 255));
+        await this.sendOrHold("awake_time", () => this.set(`c4.zr.st ${hex2(secs)}`));
+        return { awake_time: secs };
+      }
+      case "volume_bar": {
+        const obj = value && typeof value === "object" ? value : { level: value };
+        const level = Math.round(toNumber(obj.level, 0, 100));
+        const head = `c4.ln.sc 0a 0 64 ${hex2(level)} "`;
+        const label = fitLcd((s) => `0i${SEQ0} ${head}${s}"`, sanitize(String(obj.label ?? "Volume")));
+        if (this.awake()) await this.sendText(`0i${hex4(this.nextSeq())} ${head}${label}"`).catch(() => void 0);
+        return void 0;
+      }
     }
     return super.setValue(key, value, meta);
   }
+};
+var READBACK = {
+  "c4.zr.blb": ["backlight", false],
+  "c4.zr.st": ["awake_time", false],
+  "c4.zr.kbl": ["key_backlight", false],
+  "c4.zr.ls": ["light_sensor", true],
+  "c4.zr.wom": ["wake_on_motion", true]
 };
 function rgb332(value) {
   if (value === void 0 || value === null || typeof value === "string" && !value.trim()) return void 0;
@@ -7533,7 +7697,7 @@ var Store = class {
 };
 
 // src/core/version.ts
-var VERSION = true ? "0.5.0" : "dev";
+var VERSION = true ? "0.6.0-rc.1" : "dev";
 
 // src/z2m/global.ts
 var RUNTIME_KEY = "__control4_z2m_runtime__";
@@ -7750,6 +7914,7 @@ var Control4Extension = class {
       this.addresses.set(String(zh.ieeeAddr).toLowerCase(), zh.networkAddress);
     }
     runtime.start(hotLoad);
+    this.refreshComputedExposes(this.c4ZhDevices());
     for (const zh of this.c4ZhDevices()) this.publishEventEntity(zh.ieeeAddr);
     const handoff = new Handoff(this.makeHandoffHost(store, runtime));
     this.handoff = handoff;
@@ -7803,7 +7968,11 @@ var Control4Extension = class {
       if (isC4Ieee(ieee)) handoff.keepProfile(String(ieee).toLowerCase());
     };
     this.eventBus.onEntityRenamed?.(this, keepProfile);
-    this.eventBus.onEntityOptionsChanged?.(this, keepProfile);
+    this.eventBus.onEntityOptionsChanged?.(this, (data) => {
+      keepProfile(data);
+      const zh = data.entity?.zh;
+      if (isC4Ieee(zh?.ieeeAddr)) this.refreshComputedExposes([zh]);
+    });
     this.eventBus.onMQTTMessage(this, (data) => void this.onMqtt(data));
     void Promise.resolve(this.mqtt.subscribe?.(`${SHARED_TOPIC}/#`)).catch(
       (error) => this.log.warning(`Control4: could not subscribe to ${SHARED_TOPIC}/#: ${error}`)
@@ -7876,6 +8045,17 @@ var Control4Extension = class {
     const dev = this.z2mDevice(ieee);
     if (!dev) return;
     Promise.resolve(dev.resolveDefinition?.(true)).then(() => this.eventBus.emitExposesAndDevicesChanged?.(dev)).catch((error) => this.log.debug(`Control4: re-resolving ${ieee} failed: ${error}`));
+  }
+  /**
+   * Tell Zigbee2MQTT the exposes changed of those devices whose definition computes
+   * them from the runtime (a keypad's fitted buttons, a Z2IO's mode). At start its
+   * bridge has already published bridge/devices, before this extension loaded: with
+   * no runtime, a KC120277 or KD120 listed every position.
+   */
+  refreshComputedExposes(zhs) {
+    const devs = zhs.map((zh) => this.zigbee.resolveEntity(zh)).filter((dev) => typeof dev?.definition?.exposes === "function");
+    for (const dev of devs) this.eventBus.emitExposesChanged?.({ device: dev });
+    if (devs.length) this.eventBus.emitDevicesChanged?.();
   }
   /**
    * Tell Zigbee2MQTT every Control4 device's exposes changed, so Home Assistant
