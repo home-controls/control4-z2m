@@ -253,6 +253,7 @@ export default class Control4Extension {
             this.addresses.set(String(zh.ieeeAddr).toLowerCase(), zh.networkAddress);
         }
         runtime.start(hotLoad);
+        this.refreshComputedExposes(this.c4ZhDevices());
         for (const zh of this.c4ZhDevices()) this.publishEventEntity(zh.ieeeAddr);
         const handoff = new Handoff(this.makeHandoffHost(store, runtime));
         this.handoff = handoff;
@@ -313,7 +314,13 @@ export default class Control4Extension {
             if (isC4Ieee(ieee)) handoff.keepProfile(String(ieee).toLowerCase());
         };
         this.eventBus.onEntityRenamed?.(this, keepProfile);
-        this.eventBus.onEntityOptionsChanged?.(this, keepProfile);
+        // Zigbee2MQTT's bridge doesn't republish bridge/devices for an option change, and
+        // `button_layout` / `button_numbering` change a keypad's exposes.
+        this.eventBus.onEntityOptionsChanged?.(this, (data: Any) => {
+            keepProfile(data);
+            const zh = data.entity?.zh;
+            if (isC4Ieee(zh?.ieeeAddr)) this.refreshComputedExposes([zh]);
+        });
         this.eventBus.onMQTTMessage(this, (data: Any) => void this.onMqtt(data));
         void Promise.resolve(this.mqtt.subscribe?.(`${SHARED_TOPIC}/#`)).catch((error: unknown) =>
             this.log.warning(`Control4: could not subscribe to ${SHARED_TOPIC}/#: ${error}`),
@@ -402,6 +409,18 @@ export default class Control4Extension {
         Promise.resolve(dev.resolveDefinition?.(true))
             .then(() => this.eventBus.emitExposesAndDevicesChanged?.(dev))
             .catch((error: unknown) => this.log.debug(`Control4: re-resolving ${ieee} failed: ${error}`));
+    }
+
+    /**
+     * Tell Zigbee2MQTT the exposes changed of those devices whose definition computes
+     * them from the runtime (a keypad's fitted buttons, a Z2IO's mode). At start its
+     * bridge has already published bridge/devices, before this extension loaded: with
+     * no runtime, a KC120277 or KD120 listed every position.
+     */
+    private refreshComputedExposes(zhs: Any[]): void {
+        const devs = zhs.map((zh) => this.zigbee.resolveEntity(zh)).filter((dev: Any) => typeof dev?.definition?.exposes === "function");
+        for (const dev of devs) this.eventBus.emitExposesChanged?.({device: dev});
+        if (devs.length) this.eventBus.emitDevicesChanged?.();
     }
 
     /**

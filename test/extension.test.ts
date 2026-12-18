@@ -96,9 +96,12 @@ let dataDir: string;
 
 const DEFS = buildDefinitions();
 
+/** The converter's definition for the model the device has now. */
+const definitionOf = (zh: Any): Any => DEFS.find((d: Any) => d.model === zh.modelID || d.zigbeeModel.includes(zh.modelID));
+
 /** Zigbee2MQTT's Device.exposes(): the converter's exposes for the model the device has now. */
 function exposesFor(zh: Any): Any[] {
-    const def = DEFS.find((d: Any) => d.model === zh.modelID || d.zigbeeModel.includes(zh.modelID));
+    const def = definitionOf(zh);
     if (!def) return [];
     return typeof def.exposes === "function" ? def.exposes(zh, {}) : def.exposes;
 }
@@ -106,6 +109,8 @@ function exposesFor(zh: Any): Any[] {
 interface HarnessOptions {
     /** Zigbee2MQTT's settings (default: base topic zigbee2mqtt, no Home Assistant). */
     settings?: Any;
+    /** Herdsman devices on the network as Zigbee2MQTT starts, besides the harness's own. */
+    paired?: Any[];
     /** Runs before the extension starts. */
     tweak?: (fakes: {adapter: Any; controller: Any; devices: Any[]}) => void;
     /**
@@ -155,6 +160,7 @@ function newHerdsman(): Pick<Harness, "adapter" | "controller" | "devices" | "se
 async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     Entity.injectDatabase({update() {}, has: () => false, insert() {}, remove() {}, newID: () => 99});
     const {adapter, controller, devices, sends, lastSeen} = opts.same ?? newHerdsman();
+    devices.push(...(opts.paired ?? []));
     const z2m = new Map<string, Any>();
     for (const d of devices) {
         z2m.set(d.ieeeAddr, {
@@ -163,6 +169,9 @@ async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
             name: `name_${d.ieeeAddr.slice(-4)}`,
             options: {},
             resolveDefinition: vi.fn(async () => undefined),
+            get definition() {
+                return definitionOf(d);
+            },
             exposes: () => exposesFor(d),
         });
     }
@@ -612,6 +621,52 @@ describe("extension end to end", () => {
         await h.bus.onMQTTMessage({topic: "control4/request/republish", message: JSON.stringify({transaction: 2})});
         const shared = h.mqtt.find((m) => m.topic === "@control4/response/republish");
         expect(JSON.parse(shared?.payload ?? "{}")).toEqual({status: "ok", data: {devices: 2}, base: "zigbee2mqtt", transaction: 2});
+    });
+
+    describe("exposes the runtime computes (#87)", () => {
+        const KD = "0x000fff0000006e2c";
+        /** The KD120's button behaviour settings, as Zigbee2MQTT lists them now. */
+        const behaviours = () =>
+            h.z2m
+                .get(KD)
+                .exposes()
+                .map((x: Any) => x.property)
+                .filter((p: unknown) => typeof p === "string" && /^button_position_\d_behaviour$/.test(p));
+
+        beforeEach(async () => {
+            await h.ext.stop();
+            // A start after the one that stamped the models: no device is re-resolved,
+            // which would tell Zigbee2MQTT anyway.
+            h = await makeHarness({paired: [zhDevice(5, "Router", KD, 0x4567, "C4-KD120")]});
+            await tick(10);
+            await h.ext.stop();
+            delete (globalThis as Any)[HOT_LOAD_KEY];
+            h = await makeHarness({same: h});
+            await tick(10);
+        });
+
+        it("tells Zigbee2MQTT at start, whose bridge listed them before the runtime was there", () => {
+            expect(h.changed.exposes).toEqual([KD]);
+            expect(h.changed.devices).toBe(1);
+        });
+
+        it("tells Zigbee2MQTT when an option changes them, and nothing for a device whose exposes are fixed", async () => {
+            expect(behaviours()).toHaveLength(7);
+            h.changed.exposes.length = 0;
+            h.changed.devices = 0;
+            h.z2m.get(KD).options.button_layout = "1, 4, 5, 6";
+            await h.bus.onEntityOptionsChanged({entity: h.z2m.get(KD), from: {}, to: {button_layout: "1, 4, 5, 6"}});
+            expect(h.changed.exposes).toEqual([KD]);
+            expect(h.changed.devices).toBe(1);
+            expect(behaviours()).toEqual([
+                "button_position_1_behaviour",
+                "button_position_4_behaviour",
+                "button_position_5_behaviour",
+                "button_position_6_behaviour",
+            ]);
+            await h.bus.onEntityOptionsChanged({entity: h.z2m.get(DIM), from: {}, to: {}});
+            expect(h.changed.exposes).toEqual([KD]);
+        });
     });
 
     it("serves the shared control4/ namespace for its own devices only", async () => {
