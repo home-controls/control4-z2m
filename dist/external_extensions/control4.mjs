@@ -1,4 +1,4 @@
-// control4-z2m 0.6.0-rc.1 - Zigbee2MQTT external extension
+// control4-z2m 0.6.0-rc.2 - Zigbee2MQTT external extension
 // Generated from src/ by tools/build.mjs - edit the TypeScript, not this file.
 
 
@@ -5617,6 +5617,7 @@ function remoteEventType(command) {
 var DEFAULT_ROOM = "Home";
 var LOCALE = "en_US";
 var WAKE_REFRESH_MIN = 5e3;
+var READ_REFRESH_WINDOW = 6e4;
 var WAKE_TRIES = [0, 1500, 4e3, 8e3];
 var AWAKE_FOR = 2e4;
 var DIAG_POLL = 30 * 6e4;
@@ -5716,6 +5717,9 @@ var Remote = class extends C4Device {
   lastRefresh = Number.NEGATIVE_INFINITY;
   refreshing = false;
   lastWake = Number.NEGATIVE_INFINITY;
+  /** The last wake or key, and the last re-join (announce): a controller read soon after one refreshes the screen. */
+  lastActive = Number.NEGATIVE_INFINITY;
+  lastRejoin = Number.NEGATIVE_INFINITY;
   lastDiag = Number.NEGATIVE_INFINITY;
   bootstrapped = false;
   /** Sends (beep, backlight, awake time) asked for while the remote slept, by key: they go out with its next wake. */
@@ -5907,7 +5911,10 @@ var Remote = class extends C4Device {
     }
     const key = (data[0] ?? "").toLowerCase();
     if (ns === "c4.zr.bb" && key in this.pageKeys) this.pageList(this.pageKeys[key]);
-    if (ns === "c4.zr.mot" || ns === "c4.zr.bb") this.diagPoll();
+    if (ns === "c4.zr.mot" || ns === "c4.zr.bb") {
+      this.lastActive = this.ctx.now();
+      this.diagPoll();
+    }
     if (ns === "c4.zr.mot") {
       this.lastWake = this.ctx.now();
       this.wakeRefresh({ sendTime: true });
@@ -5918,12 +5925,19 @@ var Remote = class extends C4Device {
    * on a wake after a few minutes asleep, with no announce): then its screen says
    * "rejoining network" until the clock and rows come again, and it has dropped any open
    * menu. So the read refreshes the screen, inside the wake debounce, unless a refresh is
-   * already under way.
+   * already under way. It also reads them with every check-in, asleep with its screen off:
+   * a read with no wake, key or re-join in the last READ_REFRESH_WINDOW sends nothing, and
+   * the next wake refreshes the screen.
    */
   onControllerRead() {
     if (this.refreshing) return;
     const now = this.ctx.now();
+    if (now - Math.max(this.lastActive, this.lastRejoin) > READ_REFRESH_WINDOW) return;
     this.wakeRefresh({ sendTime: true, force: true, wokeAt: now - this.lastWake < WAKE_REFRESH_MIN ? this.lastWake : now });
+  }
+  /** It announced itself: it re-joined, so the controller read that follows refreshes the screen. */
+  noteRejoined() {
+    this.lastRejoin = this.ctx.now();
   }
   /**
    * One refresh at a time: the clock (with `sendTime`) and rows, then the open menu, each
@@ -7697,7 +7711,7 @@ var Store = class {
 };
 
 // src/core/version.ts
-var VERSION = true ? "0.6.0-rc.1" : "dev";
+var VERSION = true ? "0.6.0-rc.2" : "dev";
 
 // src/z2m/global.ts
 var RUNTIME_KEY = "__control4_z2m_runtime__";
