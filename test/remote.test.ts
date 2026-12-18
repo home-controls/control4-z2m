@@ -677,6 +677,37 @@ describe("screen after a wake or re-join", () => {
         expect(sent260(from).filter((c) => c.startsWith("c4.ln.sl"))).toHaveLength(1);
     });
 
+    it("sends nothing on a check-in's controller read, with no wake, key or re-join before it (#95)", async () => {
+        await set(R260, "show_list", {title: "Watch", items: "YouTube|Netflix"});
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(10 * 60_000); // asleep since; the remote checks in about every 10.6 minutes
+        const from = rig.transport.sent.length;
+        controllerRead();
+        await tick(20_000);
+        expect(sent260(from)).toEqual([]);
+    });
+
+    it("refreshes on a controller read that follows a re-join", async () => {
+        await set(R260, "show_list", {title: "Watch", items: "YouTube|Netflix"});
+        await tick(10 * 60_000);
+        const from = rig.transport.sent.length;
+        rig.runtime.rejoined(R260);
+        await tick(1_000);
+        controllerRead();
+        await tick(1_000);
+        expect(sent260(from).map((c) => c.split(" ")[0])).toEqual(["c4.zr.tm", "c4.ln.ri", "c4.ln.sl"]);
+    });
+
+    it("refreshes on a controller read soon after a key press", async () => {
+        await tick(10 * 60_000);
+        rig.ascii(R260, "0t0001 sa c4.zr.bb 10 0000 0000 00000000");
+        await tick(30_000);
+        const from = rig.transport.sent.length;
+        controllerRead();
+        await tick(1_000);
+        expect(sent260(from).map((c) => c.split(" ")[0])).toEqual(["c4.zr.tm", "c4.ln.ri"]);
+    });
+
     it("retries only the menu when the rows went through and the menu did not", async () => {
         await set(R260, "show_list", {title: "Watch", items: "YouTube|Netflix"});
         await tick(10_000);
