@@ -25,6 +25,7 @@ import {C4Device, type Payload, type SetMeta, toBool} from "./base";
 import {FadeHold, LoadControl, OFF_TRANSITION_KEY, ON_TRANSITION_KEY, TvParams} from "./dimming";
 import {DmxDevice} from "./dmx";
 import {LED_CLUSTER_COMMANDS, LedKeys, ledClusterCommand} from "./ledkeys";
+import type {PressTarget} from "./press";
 
 /** DIM1-Z paddle LEDs: top = btn 0, bottom = btn 1; on = load-on colour. */
 export const DIM1Z_LEDS: LedSelect[] = [
@@ -40,6 +41,15 @@ const DIM1Z_LED_NAMES: Record<string, number[]> = {top: [0], button_1: [0], bott
 const PADDLE_NS = /^c4\.dm\.b([0-9a-f]+)([cbe])$/;
 
 abstract class DmDevice extends C4Device {
+    /** Whether the paddle switches the device's own load. */
+    protected paddleDrivesLoad(): boolean {
+        return true;
+    }
+
+    override pressTargets(): Map<string, PressTarget> {
+        return new Map(Object.entries(DM_BUTTONS).map(([id, name]) => [name, {id: Number(id), drivesLoad: this.paddleDrivesLoad()}]));
+    }
+
     protected fireDm(hex: string | undefined, gesture: Gesture): void {
         const id = parseHex(hex);
         if (id === undefined) return;
@@ -467,6 +477,11 @@ export class Dim1z extends DmDevice {
         if (this.led.handles(key)) return this.led.set(key, value);
         if (this.anim.handles(key)) return this.anim.set(key, value);
         return super.setValue(key, value, meta);
+    }
+
+    /** Its "Paddle controls local load" setting, on until read or set. */
+    protected override paddleDrivesLoad(): boolean {
+        return Boolean(this.setting<number>("ba", 1));
     }
 
     override initialState(): Payload {

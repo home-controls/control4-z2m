@@ -33,6 +33,7 @@
  * Bridge requests: <base>/bridge/request/control4/<action>
  *   led_effect | led_status | led_stop | led_refresh   {devices?: [...], ...}
  *   set_model  {device, model}      stats  {}      republish  {}
+ *   press  {device, button, gesture?: "tap"}   a made-up tap, its events marked `test`
  */
 
 import path from "node:path";
@@ -59,6 +60,7 @@ import {Runtime, type RuntimeHost} from "../core/runtime";
 import {type Json, type Profile, Store} from "../core/store";
 import {EmberTransport, EzspTransport, type Transport} from "../core/transport";
 import {VERSION} from "../core/version";
+import {PRESS_GESTURES} from "../devices/press";
 import {remoteEventType} from "../devices/remote";
 import {CONVERTER_KEY, type ConverterInfo, HOT_LOAD_KEY, RUNTIME_API, RUNTIME_KEY} from "./global";
 import {discoveryConfigs, type InstanceStatus, problemsOf, STATUS_INTERVAL} from "./status";
@@ -947,6 +949,14 @@ export default class Control4Extension {
                 const ieee = this.resolveIeee(msg.device);
                 if (!ieee) throw new Error(`unknown device '${msg.device}'`);
                 return {model: rt.seedModel(ieee, String(msg.model ?? ""))};
+            }
+            case "press": {
+                const ieee = this.resolveIeee(msg.device);
+                const dev = ieee ? rt.get(ieee) : undefined;
+                if (!dev) throw new Error(`'${msg.device}' is not a Control4 device here`);
+                const gesture = msg.gesture ?? "tap";
+                if (!PRESS_GESTURES.includes(gesture)) throw new Error(`unknown gesture '${gesture}' (use ${PRESS_GESTURES.join(", ")})`);
+                return {published: await dev.pressTap(String(msg.button ?? ""))};
             }
             case "stats":
                 return {

@@ -15,6 +15,7 @@ import type {Logger} from "../core/log";
 import {buildFrame, hex4, type ParsedFrame, printable, type ZclValue} from "../core/protocol";
 import type {Store} from "../core/store";
 import type {OutFrame} from "../core/transport";
+import {MADE_UP_COUNT_MS, MADE_UP_RELEASE_MS, type PressTarget} from "./press";
 
 export type Payload = Record<string, unknown>;
 
@@ -267,9 +268,12 @@ export abstract class C4Device implements LinkDevice {
      * fast count the gesture closes is published after it.
      */
     emitAction(button: string, gesture: Gesture, extra: Payload = {}, fastTaps = true): void {
+        const madeUp = extra.action_test === true;
         const emitFast = (fast: Gesture, allTapsKnown: boolean) => this.emitAction(button, fast, {...extra, action_known_taps: allTapsKnown}, false);
-        if (fastTaps && gesture === "release") this.rememberRelease(button);
-        const tap = fastTaps ? this.ctx.fast.observe(this.tapKey(button), gesture, this.tapWindow(), emitFast, this.hasHold) : {};
+        if (fastTaps && gesture === "release" && !madeUp) this.rememberRelease(button);
+        const run = this.madeUpTap;
+        if (run && !madeUp && run.button === button && (gesture === "press" || gesture === "hold")) run.overtaken = true;
+        const tap = fastTaps ? this.ctx.fast.observe(this.tapKey(button), gesture, this.tapWindow(), emitFast, this.hasHold, madeUp) : {};
         const payload: Payload = {
             action: `${button}_${gesture}`,
             action_button: button,
@@ -279,8 +283,55 @@ export abstract class C4Device implements LinkDevice {
         };
         this.publish(payload);
         this.sendEvent(payload);
+        if (madeUp) run?.published.push(`${button}_${gesture}`);
         if (tap.knownTapIndex !== undefined) this.emitAction(button, "tap_known", {...extra, action_tap_index: tap.knownTapIndex}, false);
         if (tap.fastCount) emitFast(tap.fastCount, tap.allTapsKnown === true);
+    }
+
+    /** The made-up tap under way: what it has published, and whether a real press took over. */
+    private madeUpTap: {button: string; published: string[]; overtaken: boolean} | undefined;
+
+    /** The buttons a press request can name, by the names their events carry; none on a remote or a device without buttons. */
+    pressTargets(): Map<string, PressTarget> {
+        return new Map();
+    }
+
+    /**
+     * Make up one tap of a button (a press request): the run of events a finger's
+     * tap publishes, on the same topics and through the same tap counter, each
+     * marked `test`. Nothing is sent to the device, so a button that drives its
+     * own load is refused. A real press on the button takes over: the tap counter
+     * counts both, and the rest of the made-up tap is dropped, since the device's
+     * own release and count follow. Resolves to the actions published.
+     */
+    async pressTap(button: string): Promise<string[]> {
+        const targets = this.pressTargets();
+        if (!targets.size) throw new Error(`a ${this.model} has no button a press request can press`);
+        const target = targets.get(button);
+        if (!target) throw new Error(`it has no button '${button}' (it has ${[...targets.keys()].join(", ")})`);
+        if (target.drivesLoad) throw new Error(`${button} drives the device's own load, which a made-up press can't switch`);
+        if (this.madeUpTap) throw new Error("a made-up press is still running on this device");
+        if (this.ctx.fast.counting(this.tapKey(button))) throw new Error(`${button} was pressed just now, and its taps are still being counted`);
+        const run = {button, published: [] as string[], overtaken: false};
+        this.madeUpTap = run;
+        const extra = {action_button_id: target.id, action_test: true};
+        const wait = async (ms: number) => {
+            await this.sleep(ms);
+            if (this.stopped) throw new Error("the extension let go of the device during the made-up press");
+            if (run.overtaken) throw new Error(`a real press on ${button} took over from the made-up one`);
+        };
+        try {
+            this.emitAction(button, "press", extra);
+            if (this.hasHold) {
+                await wait(MADE_UP_RELEASE_MS);
+                this.emitAction(button, "release", extra);
+            }
+            await wait(MADE_UP_COUNT_MS - (this.hasHold ? MADE_UP_RELEASE_MS : 0));
+            this.emitAction(button, "single", extra);
+            return run.published;
+        } finally {
+            this.madeUpTap = undefined;
+        }
     }
 
     private tapKey(button: string): string {

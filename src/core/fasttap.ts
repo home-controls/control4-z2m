@@ -61,14 +61,27 @@ export class FastTaps {
         return this.taps.size;
     }
 
+    /** Whether a tap sequence on this key is still open. */
+    counting(key: string): boolean {
+        return this.taps.has(key);
+    }
+
     /**
      * Feed one gesture before it is published. A sequence's fast count comes
      * back one of two ways: `emit` fires it when a tap window ends the
      * sequence, and a release that ends it returns it as `fastCount`, which
      * the caller must publish after the release or it is lost. On a device
-     * with no hold (`hasHold` false) a press is known to be a tap at once.
+     * with no hold (`hasHold` false) a press is known to be a tap at once. A
+     * release the button didn't send (`madeUp`) says nothing about whether it does.
      */
-    observe(key: string, gesture: Gesture, windowMs: number, emit: (fast: Gesture, allTapsKnown: boolean) => void, hasHold = true): TapObservation {
+    observe(
+        key: string,
+        gesture: Gesture,
+        windowMs: number,
+        emit: (fast: Gesture, allTapsKnown: boolean) => void,
+        hasHold = true,
+        madeUp = false,
+    ): TapObservation {
         const state = this.taps.get(key);
 
         const clear = (s?: TapState) => {
@@ -98,7 +111,7 @@ export class FastTaps {
             return {};
         }
         if (gesture === "release") {
-            this.releasers.add(key);
+            if (!madeUp) this.releasers.add(key);
             if (state) {
                 // A sequence with a tap that was never announced is handled whole by its fast count.
                 const knownTapIndex = state.awaitingRelease && state.allTapsKnown ? state.count : undefined;

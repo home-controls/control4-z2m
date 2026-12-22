@@ -9,6 +9,7 @@ import {clickGesture, FAN_BUTTONS, type Gesture, POWER_KEYS} from "../core/const
 import {hex2, type ParsedFrame, parseHex} from "../core/protocol";
 import {C4Device, type Payload, type SetMeta, toNumber} from "./base";
 import {LED_CLUSTER_COMMANDS, type LedKeys, ledClusterCommand} from "./ledkeys";
+import type {PressTarget} from "./press";
 import {AMB_PROPERTY, type AmbientSensor, type PowerSensor, PWR_PROPERTY} from "./sensors";
 
 // ---------------------------------------------------------------------------
@@ -32,6 +33,16 @@ export abstract class DmxDevice extends C4Device {
 
     protected buttonName(id: number): string {
         return this.buttons[id] ?? `button_${id}`;
+    }
+
+    /** Whether the device switches its own load from this button: the fan's, an outlet's and the receptacle's do. */
+    protected drivesLoad(_id: number): boolean {
+        return true;
+    }
+
+    override pressTargets(): Map<string, PressTarget> {
+        // Two ids with one name (a paddle's top half, 00 and 01): the later is the one it sends.
+        return new Map(Object.entries(this.buttons).map(([id, name]) => [name, {id: Number(id), drivesLoad: this.drivesLoad(Number(id))}]));
     }
 
     protected fire(hex: string | undefined, gesture: Gesture, count?: number): void {

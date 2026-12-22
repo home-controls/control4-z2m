@@ -334,7 +334,7 @@ describe("Control4 bundles inside Zigbee2MQTT", () => {
         const status = JSON.parse(published("control4/status/zigbee2mqtt").find((p) => JSON.parse(p).build) as string);
         // Zigbee2MQTT imported temporary copies of the two files: the build is still dist/'s.
         const {distBuildId} = await import(pathToFileURL(path.join(DIST, "..", "tools", "build-id.mjs")).href);
-        expect(status).toMatchObject({base: "zigbee2mqtt", build: distBuildId(DIST), contract: 1});
+        expect(status).toMatchObject({base: "zigbee2mqtt", build: distBuildId(DIST), contract: 2});
         // Zigbee2MQTT's herdsman mock has no interviewQuirks, and its ping is per instance, so neither
         // hook can be installed here; on a real herdsman both are (test/extension.test.ts).
         expect(status.problems).toEqual(["interview_hook", "ping_hook"]);
@@ -354,6 +354,28 @@ describe("Control4 bundles inside Zigbee2MQTT", () => {
         expect(rsp.status).toBe("ok");
         expect(rsp.transaction).toBe(7);
         expect(rsp.data.devices.map((d: Any) => d.model)).toEqual(expect.arrayContaining(["C4-DIM1-Z", "C4-SR250B", "KPZ-6B1", "C4-SR260"]));
+    });
+
+    it("presses a button on request, and a real press after it carries no mark", async () => {
+        await mockMQTTEvents.message("control4/request/press", stringify({device: KP, button: "button_2", transaction: 8}));
+        await vi.advanceTimersByTimeAsync(2_000);
+        const rsp = JSON.parse(published("control4/response/press").at(-1) as string);
+        expect(rsp).toMatchObject({status: "ok", base: "zigbee2mqtt", transaction: 8});
+        const events = () => published(`control4/${KP}/event`).map((p) => JSON.parse(p));
+        const made = events().filter((e) => e.test === true);
+        expect(made.map((e) => e.action)).toEqual(rsp.data.published);
+        expect(made.at(-1)).toMatchObject({action: "button_2_single", event_type: "remote_button_short_press"});
+        // Zigbee2MQTT publishes a device's cached state with every action: the mark must not be in it.
+        const presses = () =>
+            published(`zigbee2mqtt/${KP}`)
+                .map((p) => JSON.parse(p))
+                .filter((s) => s.action === "button_2_press");
+        expect(presses().at(-1).action_test).toBe(true);
+        frame(0x6e2a, 0xc25c, "0t0041 sa c4.kp.bb 01");
+        await vi.advanceTimersByTimeAsync(100);
+        expect(presses().at(-1)).not.toHaveProperty("action_test");
+        expect(events().at(-1)).not.toHaveProperty("test");
+        await vi.advanceTimersByTimeAsync(3_000);
     });
 
     it("republishes the exposes a converter save changed", async () => {

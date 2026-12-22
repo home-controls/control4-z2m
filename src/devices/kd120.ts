@@ -17,6 +17,7 @@ import type {C4Device, Payload, SetMeta} from "./base";
 import type {LoadControl, TvParams} from "./dimming";
 import {behaviourRead, DimmerLoad, type SettingRead, writeBehaviour} from "./gen3";
 import {Kc120277} from "./keypad";
+import type {PressTarget} from "./press";
 import {PowerSensor} from "./sensors";
 
 /** Every button toggles the load until told otherwise (Control4's install guide). */
@@ -57,6 +58,17 @@ export class Kd120 extends Kc120277 {
     behaviour(wire: number): ButtonBehaviour {
         const stored = this.setting<string>(positionBehaviourKey(wire));
         return stored && (BUTTON_BEHAVIOUR_NAMES as string[]).includes(stored) ? (stored as ButtonBehaviour) : KD_FACTORY_BEHAVIOUR;
+    }
+
+    /** Every behaviour but event_only moves the load. What an auxiliary keypad's button does to it can't be read, so it counts as one that does. */
+    protected override drivesLoad(wire: number): boolean {
+        return wire in AUX_BUTTONS || this.behaviour(wire) !== "event_only";
+    }
+
+    override pressTargets(): Map<string, PressTarget> {
+        const out = super.pressTargets();
+        for (const [wire, name] of Object.entries(AUX_BUTTONS)) out.set(name, {id: Number(wire), drivesLoad: this.drivesLoad(Number(wire))});
+        return out;
     }
 
     /** Wires 07 / 08 are an auxiliary keypad wired to it, not a fitted button (the KC numbering would call 07 button_4). */

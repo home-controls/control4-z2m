@@ -573,6 +573,12 @@ export abstract class PaddleDevice extends Gen3Device {
         return scaleHex(hex, Number(this.setting<number>(LED_BRIGHTNESS_KEY, 100)));
     }
 
+    /** Every behaviour but event_only moves the load; one not read yet counts as its factory behaviour, which does. */
+    protected override drivesLoad(id: number): boolean {
+        const half = PADDLE_HALVES.find((h) => h.half === this.buttons[id])?.half;
+        return !half || this.behaviour(half) !== "event_only";
+    }
+
     /** A half's button behaviour as last read or set (its factory behaviour until then). */
     behaviour(half: PaddleHalf): ButtonBehaviour {
         const stored = this.setting<string>(behaviourKey(half));
