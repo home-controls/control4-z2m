@@ -1,3 +1,8 @@
+import {spawnSync} from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import {describe, expect, it} from "vitest";
 
 // @ts-expect-error plain ESM tool without types
@@ -20,6 +25,21 @@ describe("ZHA settings import", () => {
         z2io: {},
         site: {sr250_room: "Great Room"},
     };
+
+    it("stops at a file it can't read, and leaves the saved settings as they are", () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "c4z2m-import-"));
+        try {
+            const saved = path.join(dir, "control4", "control4.json");
+            fs.mkdirSync(path.dirname(saved));
+            fs.writeFileSync(saved, '{"version": 1, "devices": {"0x');
+            const r = spawnSync(process.execPath, [path.resolve(__dirname, "..", "tools", "import-zha.mjs"), dir, dir], {encoding: "utf8"});
+            expect(r.status).toBe(1);
+            expect(r.stderr).toContain("not valid JSON");
+            expect(fs.readFileSync(saved, "utf8")).toBe('{"version": 1, "devices": {"0x');
+        } finally {
+            fs.rmSync(dir, {recursive: true, force: true});
+        }
+    });
 
     it("normalises IEEEs", () => {
         expect(toZ2mIeee("00:0f:ff:00:00:00:6e:2a")).toBe("0x000fff0000006e2a");

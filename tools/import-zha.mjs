@@ -139,11 +139,19 @@ export function merge(existing, imported) {
     return out;
 }
 
+/** A JSON file, or undefined when there is none. One that can't be read throws: the import would silently leave its settings out. */
 function readJson(file) {
+    let text;
     try {
-        return JSON.parse(fs.readFileSync(file, "utf8"));
-    } catch {
-        return undefined;
+        text = fs.readFileSync(file, "utf8");
+    } catch (error) {
+        if (error.code === "ENOENT") return undefined;
+        throw new Error(`${file} can't be read (${error.message}): nothing imported`);
+    }
+    try {
+        return JSON.parse(text);
+    } catch (error) {
+        throw new Error(`${file} is not valid JSON (${error.message}): nothing imported`);
     }
 }
 
@@ -179,4 +187,11 @@ function main(argv) {
     console.log(`wrote ${target}`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2));
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    try {
+        main(process.argv.slice(2));
+    } catch (error) {
+        console.error(error?.message ?? error);
+        process.exitCode = 1;
+    }
+}

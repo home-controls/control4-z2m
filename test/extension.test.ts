@@ -608,6 +608,32 @@ describe("extension end to end", () => {
         expect(JSON.parse(err?.payload ?? "{}").status).toBe("error");
     });
 
+    it("refuses a request it can't read, instead of taking it for one to every keypad", async () => {
+        const answers = (action: string) => h.mqtt.filter((m) => m.topic === `@control4/response/${action}`).map((m) => JSON.parse(m.payload));
+        await tick(50);
+        const sent = h.sends.length;
+        for (const message of ['{"devices":["Hall keypad"],}', '["Hall keypad"]', '"Hall keypad"']) {
+            await h.bus.onMQTTMessage({topic: "control4/request/led_effect", message});
+        }
+        await tick(100);
+        expect(answers("led_effect").map((a) => a.status)).toEqual(["error", "error", "error"]);
+        expect(h.sends.slice(sent).filter((s) => s.data.toString("latin1").includes("c4.kp.lv"))).toEqual([]);
+        // An empty one still means every keypad.
+        await h.bus.onMQTTMessage({topic: "control4/request/led_refresh", message: ""});
+        await tick(100);
+        expect(answers("led_refresh")[0].status).toBe("ok");
+    });
+
+    it("sets no Control4 model on another maker's device, nor on one Zigbee2MQTT doesn't have", async () => {
+        const plug = h.devices[3];
+        for (const device of [PLUG, "0x000fff00000000aa"]) {
+            await h.bus.onMQTTMessage({topic: "zigbee2mqtt/bridge/request/control4/set_model", message: JSON.stringify({device, model: "C4-DIM1-Z"})});
+        }
+        const answers = h.mqtt.filter((m) => m.topic === "bridge/response/control4/set_model").map((m) => JSON.parse(m.payload).status);
+        expect(answers).toEqual(["error", "error"]);
+        expect(plug.modelID).toBe("TS011F");
+    });
+
     it("republishes the exposes of every Control4 device, and of no other", async () => {
         await tick(10); // the start-up re-resolve of the keypad
         h.changed.exposes.length = 0;

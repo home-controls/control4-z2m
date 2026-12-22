@@ -143,6 +143,38 @@ describe("deploy: one instance", () => {
         expect(r.files).toEqual(OLD);
     });
 
+    /** A push whose publishes `fails` names are refused by Home Assistant. */
+    async function pushFailing(fails: (topic: string, code: string | undefined) => boolean, o: Behaviour = {}) {
+        const z = instance(OLD, o);
+        const {io, sent} = fakeIo(z.handle);
+        const publish = io.publish;
+        io.publish = async (topic, payload) => {
+            if (fails(topic, JSON.parse(payload).code)) throw new Error("call_service mqtt.publish: no answer within 30 s");
+            await publish(topic, payload);
+        };
+        return {...(await pushInstance(io, target(), NEW)), sent: sent(), files: z.files()};
+    }
+
+    it("rolls back when Home Assistant doesn't take the save", async () => {
+        const r = await pushFailing((topic, code) => topic.endsWith("/extension/save") && code === NEW.extension);
+        expect(r.ok).toBe(false);
+        expect(r.row.result).toMatch(/^failed \(extension save: not sent: .*30 s\); rolled back to /);
+        expect(r.files).toEqual(OLD);
+    });
+
+    it("counts a proven push as pushed when only the republish could not be sent", async () => {
+        const r = await pushFailing((topic) => topic.endsWith("/republish"));
+        expect(r.ok).toBe(true);
+        expect(r.row.result).toMatch(/^pushed; republish not sent: .*by hand$/);
+    });
+
+    it("puts the extension back though the converter's rollback is not answered", async () => {
+        const r = await push({startFails: (code) => code === NEW.extension, silent: (kind, code) => kind === "converter" && code === OLD.converter});
+        expect(r.sent).toEqual(["converter/save", "extension/save", "converter/save", "extension/save"]);
+        expect(r.files.extension).toBe(OLD.extension);
+        expect(r.row.result).toMatch(/rollback NOT proven \(converter save: no answer/);
+    });
+
     it("rolls back a save nobody answers", async () => {
         const r = await push({silent: (_kind, code) => code === NEW.converter});
         expect(r.sent).toEqual(["converter/save", "converter/save"]);

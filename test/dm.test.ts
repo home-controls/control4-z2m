@@ -648,6 +648,28 @@ describe("C4-DIM1-Z settings read", () => {
         }
     });
 
+    it("keeps a value set while the read ran, not the one the read found before it", async () => {
+        const r = fresh();
+        try {
+            r.start();
+            await tick(SETTINGS_READ_DELAY);
+            await answer(r, "c4.dm.is", "00 14 01f4 07d0 080000 080000 000000 000000 0f");
+            await tick(100);
+            const get = r.texts().at(-1) as string;
+            expect(get).toContain("c4.dm.tv 00 08");
+            const p = r.runtime.set(DIM, "on_transition", 3, {message: {on_transition: 3}});
+            await tick(100);
+            expect(await p).toEqual({on_transition: 3});
+            r.ascii(DIM, `0r${get.slice(2, 6)} 000 c4.dm.tv 0014`);
+            for (const cmd of ["c4.dm.tv 00 06", "c4.dm.tv 00 04", "c4.dm.tv 00 05", "c4.dm.tv 00 09", "c4.dm.tv 00 0a"]) await answer(r, cmd, "0064");
+            expect(r.store.get(DIM, SETTINGS_READ_KEY)).toBeTypeOf("number");
+            expect(r.store.get(DIM, "on_transition")).toBe(3);
+            expect(r.store.get(DIM, "off_transition")).toBe(2);
+        } finally {
+            r.stop();
+        }
+    });
+
     it("keeps nothing from a read the device did not finish, and starts it over", async () => {
         const r = fresh();
         try {

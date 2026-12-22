@@ -142,12 +142,28 @@ describe("LOZ-5D1-W", () => {
 
     it("turns on at the last level it had", async () => {
         rig.ascii(LOZ, "0t0001 sa c4.dm.tc 01 19");
+        await tick(2_000);
         rig.ascii(LOZ, "0t0002 sa c4.dm.tc 01 00");
         const from = rig.texts().length;
         const p = set(LOZ, "state", "ON", {state: "ON"}, "l2");
         await tick(100);
         expect(await p).toEqual({state: "ON", brightness: 64});
         expect(rig.cmds(from)).toEqual(["c4.dm.tv 01 00 19"]);
+    });
+
+    it("does not take the steps of a fade to off for the level to come back to", async () => {
+        rig.ascii(LOZ, "0t0001 sa c4.dm.tc 00 50");
+        await tick(2_500);
+        for (const [i, pct] of ["32", "14", "05", "00"].entries()) {
+            rig.ascii(LOZ, `0t000${i + 2} sa c4.dm.tc 00 ${pct}`);
+            await tick(500);
+        }
+        await tick(5_000);
+        const from = rig.texts().length;
+        const p = set(LOZ, "state", "ON", {state: "ON"}, "l1");
+        await tick(100);
+        await p;
+        expect(rig.cmds(from)).toEqual(["c4.dm.tv 00 00 50"]);
     });
 
     it("publishes each outlet's c4.dm.tc as its light state", () => {

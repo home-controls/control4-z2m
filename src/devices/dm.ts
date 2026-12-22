@@ -18,10 +18,10 @@ import {
     REBOOT_KEY,
 } from "../core/constants";
 import {LED_BRIGHTNESS_KEY, type LedSelect, LedWriter} from "../core/leds";
-import {type GetReply, isDeliveryFailure, type StateReadResult} from "../core/link";
+import {type GetReply, isDeliveryFailure, monotonic, type StateReadResult} from "../core/link";
 import {hex2, hex4, type ParsedFrame, parseHex, pctToBrightness, scaleHex, type ZclValue} from "../core/protocol";
 import {AnimationKeys} from "./animkeys";
-import {C4Device, type Payload, type SetMeta, toBool} from "./base";
+import {C4Device, type Payload, type SetMeta, toBool, toOnOff} from "./base";
 import {FadeHold, LoadControl, OFF_TRANSITION_KEY, ON_TRANSITION_KEY, TvParams} from "./dimming";
 import {DmxDevice} from "./dmx";
 import {LED_CLUSTER_COMMANDS, LedKeys, ledClusterCommand} from "./ledkeys";
@@ -103,7 +103,7 @@ export class Dim1z extends DmDevice {
     // A hold reports b<idx>b / b<idx>e with no paddle-down before it, so a
     // paddle-down is a tap the moment it arrives.
     protected override readonly hasHold = false;
-    /** Until when the load may still be ramping (ms epoch): our fade + settle, or the last c4.dm.t0c + settle. */
+    /** Until when the load may still be ramping (monotonic ms): our fade + settle, or the last c4.dm.t0c + settle. */
     private rampUntil = 0;
     /** The DIM1-Z's mid-fade c4.dm.t0c reports; one that stops short has the real level read. */
     private readonly hold = new FadeHold(this, LED_REPAINT_SETTLE, {
@@ -160,7 +160,7 @@ export class Dim1z extends DmDevice {
                 verifyDm: (matches, resend) => {
                     void this.ctx.link.scheduleVerify(this, "dm led paint", "c4.dm.is", matches, resend, 1500);
                 },
-                quietMs: () => Math.max(0, this.rampUntil - Date.now()),
+                quietMs: () => Math.max(0, this.rampUntil - monotonic()),
                 // Button 1 is the top paddle, as its events name it.
                 ledsOf: (name) => DIM1Z_LED_NAMES[name],
             },
@@ -171,18 +171,18 @@ export class Dim1z extends DmDevice {
 
     private noteRamp(ms: number): void {
         this.levelEpoch++;
-        this.rampUntil = Math.max(this.rampUntil, Date.now() + ms);
+        this.rampUntil = Math.max(this.rampUntil, monotonic() + ms);
     }
 
     private get ramping(): boolean {
-        return this.rampUntil > Date.now();
+        return this.rampUntil > monotonic();
     }
 
     /** Wait for the load to stop ramping (a held paddle keeps extending it): false if it never does or the handler stops. */
     private async rampDone(): Promise<boolean> {
         for (let waits = 0; this.ramping; waits++) {
             if (waits >= STATE_READ_RAMP_WAITS || this.stopped) return false;
-            await this.sleep(this.rampUntil - Date.now());
+            await this.sleep(this.rampUntil - monotonic());
         }
         return !this.stopped;
     }
@@ -397,6 +397,7 @@ export class Dim1z extends DmDevice {
      */
     private async readSettings(): Promise<StateReadResult> {
         if (this.stopped || this.setting(SETTINGS_READ_KEY) !== undefined) return "skipped";
+        const mark = this.settingMark();
         // Level, default-on %, on fade ms, off fade ms, four colours, flags (bit 1: the paddle drives the load).
         const isReply = await this.quietGet("c4.dm.is");
         if (!isReply) return "failed";
@@ -429,6 +430,8 @@ export class Dim1z extends DmDevice {
             put(p.key, p.kind === "percent" ? percent(value) : parseHex(value));
         }
         if (this.stopped) return "skipped";
+        // One set while this read ran is newer than what the read found.
+        for (const key of Object.keys(read)) if (this.settingWrittenSince(mark, key === "paddle_local_control" ? "ba" : key)) delete read[key];
         const shown = this.initialState();
         const changed = Object.keys(read).filter((k) => shown[k] !== read[k]);
         for (const [key, value] of Object.entries(read)) {
@@ -590,11 +593,11 @@ export class Outlet extends DmxDevice {
             const ep = meta.endpoint ?? "l1";
             const idx = OUTLET_ENDPOINTS[ep];
             if (idx === undefined) throw new Error(`unknown outlet '${ep}'`);
-            let s = String(value).toUpperCase();
-            if (s === "TOGGLE") s = String(this.state()[`state_${ep}`] ?? "OFF").toUpperCase() === "ON" ? "OFF" : "ON";
-            const on = s === "ON";
-            await this.ctx.link.sendWithRecovery(this.ieee, () => this.set(`c4.dm.tv ${hex2(idx)} 00 ${on ? "64" : "00"}`), "outlet command");
-            return {state: on ? "ON" : "OFF"};
+            const on = toOnOff(value, () => String(this.state()[`state_${ep}`] ?? "OFF").toUpperCase() === "ON");
+            const send = () => this.set(`c4.dm.tv ${hex2(idx)} 00 ${on ? "64" : "00"}`);
+            // Each outlet is a load of its own: a command for one doesn't overtake the other's.
+            const latest = await this.ctx.link.sendWithRecovery(this.ieee, send, "outlet command", ep);
+            return latest ? {state: on ? "ON" : "OFF"} : undefined;
         }
         return super.setValue(key, value, meta);
     }

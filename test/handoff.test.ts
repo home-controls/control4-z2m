@@ -127,6 +127,26 @@ describe("handoff", () => {
         expect(b.handoff.pending(KP)).toBe(false);
     });
 
+    it("takes the saved settings when the device left once before its join here was complete", async () => {
+        aHadIt(Date.now() - 60_000);
+        b.handoff.left(KP); // paired, then gone before its interview
+        await vi.advanceTimersByTimeAsync(3_000);
+        b.join(KP);
+        await settle();
+        expect(b.store.get(KP, "button_1_idle_color")).toBe("blue");
+        expect(b.store.model(KP)).toBe("KPZ-3B1");
+    });
+
+    it("takes them when it joins again while the first join's offers are still coming in", async () => {
+        aHadIt(Date.now() - 60_000);
+        b.join(KP);
+        await vi.advanceTimersByTimeAsync(2_000);
+        b.join(KP);
+        await settle();
+        expect(b.store.get(KP, "button_1_idle_color")).toBe("blue");
+        expect(b.settled.at(-1)).toMatchObject({name: "Keypad A"});
+    });
+
     it("runs on every join: the received settings replace a ZHA-era entry, and a value written since the join survives", async () => {
         aHadIt();
         // `b` holds a copy from the ZHA import, and never had the device itself.
