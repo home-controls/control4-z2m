@@ -17,6 +17,11 @@ So a pull request is now one of two kinds (`tools/release-check.mjs`, run by CI 
 
 `npm run release -- rc` and `npm run release -- final` (`tools/release.mjs`) cut those pull requests.
 
+A release goes out weekly, from the newest candidate (2026-12-24). Before that, a candidate had to be a week old, and
+`src/` stayed still for that week, so an improvement took one to two weeks to reach a release. The cost is that a
+candidate cut the night before a release gets about a day of testing. The maintainer's approval, and an open issue
+that reports a problem with the candidate, are what hold it back.
+
 ## Consequences
 
 - `main`'s `dist/` is always the last release (candidate or full), so anyone copying it from a checkout gets a

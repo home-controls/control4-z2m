@@ -135,7 +135,7 @@ Source-only pull requests gather on `main`; a release is a pull request of its o
 `package.json`'s version and commits `dist/` as a fresh build, nothing else. `tools/release.mjs` cuts one:
 
 ```
-npm run release -- rc          # 0.4.1 -> 0.4.2-rc.1, or rc.1 -> rc.2 (add minor / major for those releases)
+npm run release -- rc          # 0.4.1 -> 0.4.2-rc.1, or rc.1 -> rc.2 (add minor / major for those releases, from a candidate too)
 npm run release -- final       # promote the tested candidate: 0.4.2-rc.2 -> 0.4.2
 ```
 
@@ -148,9 +148,9 @@ breaking change to the `/set` keys, topics or the Home Assistant contract.
    release candidates, or copy the files by hand (the wiki's
    [Install](https://github.com/home-controls/control4-z2m/wiki/Install#by-hand)). A fix found there is a source-only pull
    request, then the next candidate.
-2. **Release.** Only from its own candidate, and only while `src/` is unchanged since that candidate was
-   published, so a release ships exactly the code that was tested; CI refuses anything else
-   (`tools/release-check.mjs`). Its notes list every change since the last full release, as the candidate's do.
+2. **Release**, every week, from the newest candidate, however new it is. Only from its own candidate, and only
+   while `src/` is unchanged since that candidate was published, so a release ships exactly the candidate's code; CI
+   refuses anything else (`tools/release-check.mjs`). Its notes list every change since the last full release, as the candidate's do.
 
 A merge to `main` that raises the version publishes it (`.github/workflows/release.yml`) once CI passes and the
 maintainer approves the deployment: a release candidate waits in the `release-candidate` environment, a release in
@@ -163,9 +163,8 @@ next to the version (`tools/build-id.mjs`), and list the commits since the last 
 ## Issues
 
 A nightly maintainer loop triages issues, reviews and merges source-only pull requests, fixes issues labelled
-`ready-for-agent`, audits the code and, on Fridays, cuts a release and a release candidate; a pull request that
-changes `src/` merges on a Friday, so a candidate stays unchanged for its week of testing. Its rules, and what it may never do, are in
-`docs/agents/maintainer-loop.md`, and it logs each run on the issue labelled `maintainer-log`.
+`ready-for-agent`, audits the code and cuts the releases: a night that merges `src/` changes cuts a release candidate with them, and
+Friday's run promotes the newest one. Its rules, and what it may never do, are in `docs/agents/maintainer-loop.md`, and it logs each run on the issue labelled `maintainer-log`.
 
 - Labels: `bug`, `enhancement`, `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`,
   `wontfix`, and `wayfinder:map` / `wayfinder:task` / `wayfinder:research` for planned work.
