@@ -222,7 +222,7 @@ describe("definitions", () => {
         const props = fitted.map((x: Any) => x.property);
         expect(props).toEqual(expect.arrayContaining(["led_1_idle_color", "led_3_idle_color", "led_5_mode"]));
         // Each LED is named for the button it lights, a double-height button's second slot too.
-        expect(fitted.find((x: Any) => x.property === "led_3_idle_color").label).toBe("Button 2 LED idle colour");
+        expect(fitted.find((x: Any) => x.property === "led_3_idle_color").label).toBe("Button 2 LED (slot 3) idle colour");
         expect(fitted.find((x: Any) => x.property === "led_2_idle_color").label).toBe("Button 1 LED 2 (slot 2) idle colour");
         expect(props).not.toContain("led_8_idle_color");
         // Three single-height buttons: one slot each, nothing in between.
