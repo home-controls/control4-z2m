@@ -10,14 +10,16 @@ const KP3 = "0x000fff00000000c1";
 const DIM = "0x000fff00000000b1";
 const APD = "0x000fff00000000a1";
 const KC = "0x000fff00000000a2";
+/** No background polls: they go out at random times, and these tests check exactly what is sent. */
+const NO_POLLS = {options: {power_poll: 0, ambient_light_poll: 0}};
 
 beforeEach(async () => {
     vi.useFakeTimers();
     rig = new Rig();
     rig.add(KP3, "KPZ-3B1");
     rig.add(DIM, "C4-DIM1-Z");
-    rig.add(APD, "C4-APD120");
-    rig.add(KC, "C4-KC120277");
+    rig.add(APD, "C4-APD120", NO_POLLS);
+    rig.add(KC, "C4-KC120277", NO_POLLS);
     for (const id of rig.devices.keys()) {
         rig.store.set(id, SETTINGS_READ_KEY, 1);
         rig.store.set(id, "led_defaults", "existing");
