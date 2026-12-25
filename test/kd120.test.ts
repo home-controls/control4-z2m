@@ -227,7 +227,7 @@ describe("C4-KD120 definition", () => {
         const labels = Object.fromEntries(leds.map((x) => [(x as {property: string}).property, (x as {label: string}).label]));
         expect(labels).toMatchObject({
             led_1_idle_color: "Button 1 LED 1 (slot 1) idle colour",
-            led_2_idle_color: "Button 1 LED idle colour",
+            led_2_idle_color: "Button 1 LED (slot 2) idle colour",
             led_3_idle_color: "Button 1 LED 3 (slot 3) idle colour",
             led_4_idle_color: "Button 4 LED idle colour",
         });

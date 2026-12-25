@@ -384,8 +384,10 @@ function gen3Health(fault: boolean): Expose[] {
     const out: Expose[] = [
         e
             .text("reset_reason", ea.STATE)
-            .withLabel("Reset reason")
-            .withDescription("Why the device last restarted (c4.sy.ri; EmberZNet's code in brackets)")
+            .withLabel("Last reset reason")
+            .withDescription(
+                "Why the device last restarted, however long ago (c4.sy.ri; EmberZNet's code in brackets). It stays until the next restart: seeing it again is not a new one",
+            )
             .withCategory("diagnostic"),
         e.text("firmware_version", ea.STATE).withLabel("Firmware version").withDescription("c4.sy.fwv").withCategory("diagnostic"),
         e.text("bootloader_version", ea.STATE).withLabel("Bootloader version").withDescription("c4.sy.blv").withCategory("diagnostic"),
@@ -781,8 +783,12 @@ function kcKeypadExposes(layout: KcLayout, extraButtons: string[] = []): Expose[
         wires.forEach((w) => {
             const n = kcButtonNumber(w, layout);
             const led = kcLedSlot(w, wires);
-            for (let k = 0; k < kcButtonSpan(w, wires) && w + k < KC_LED_SLOTS; k++)
-                add(w + k, w + k === led ? `Button ${n} LED` : `Button ${n} LED ${k + 1} (slot ${w + k + 1})`);
+            const span = kcButtonSpan(w, wires);
+            for (let k = 0; k < span && w + k < KC_LED_SLOTS; k++) {
+                const slot = `(slot ${w + k + 1})`;
+                if (w + k !== led) add(w + k, `Button ${n} LED ${k + 1} ${slot}`);
+                else add(w + k, span > 1 ? `Button ${n} LED ${slot}` : `Button ${n} LED`);
+            }
         });
     } else {
         for (let slot = 0; slot < KC_LED_SLOTS; slot++) add(slot, `LED ${slot + 1}`);

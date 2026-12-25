@@ -138,6 +138,12 @@ export const REJOIN_CHECKS = [120_000, 240_000];
  */
 export const REJOIN_STUCK_COUNT = 3;
 export const REJOIN_STUCK_WINDOW = 3.5 * 60 * 60_000;
+/**
+ * Announces this close to the last one counted are the same re-join: a healthy SW120277
+ * announced itself twice in 50 s without restarting (#87), and three of those would have
+ * rebooted an APD120. A stuck one re-joins for hours, so it is still caught.
+ */
+export const REJOIN_BURST = 10 * 60_000;
 export const REJOIN_REBOOT_DELAY = 30_000;
 export const REJOIN_REBOOT_JITTER = 30_000;
 
@@ -706,12 +712,15 @@ export class Runtime {
      * Count the device's re-joins: at the REJOIN_STUCK_COUNT-th within REJOIN_STUCK_WINDOW
      * since its last reboot (by the link or its Reboot button), ask the link to reboot it;
      * the link decides whether the device can and may be. A reboot it held back leaves the
-     * re-joins counted.
+     * re-joins counted. A repeat within REJOIN_BURST isn't counted, but it does put off a
+     * reboot already due (its checks replace the older announce's).
      */
     private watchStuckRejoins(dev: C4Device, current: () => boolean): void {
         const now = this.now();
         const rebooted = this.link.lastRebootAt(dev.ieee) ?? Number.NEGATIVE_INFINITY;
-        const times = [...(this.rejoinTimes.get(dev.ieee) ?? []), now].filter((t) => now - t <= REJOIN_STUCK_WINDOW && t > rebooted);
+        const times = (this.rejoinTimes.get(dev.ieee) ?? []).filter((t) => now - t <= REJOIN_STUCK_WINDOW && t > rebooted);
+        const last = times.at(-1);
+        if (last === undefined || now - last >= REJOIN_BURST) times.push(now);
         this.rejoinTimes.set(dev.ieee, times);
         if (times.length < REJOIN_STUCK_COUNT) return;
         const min = Math.round((now - times[0]) / 60_000);
