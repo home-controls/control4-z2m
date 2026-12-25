@@ -55,8 +55,9 @@ export function compareVersions(a, b) {
 }
 
 /**
- * The version after `current`: with "rc", the next release candidate (rc.N+1 of a candidate, or
- * rc.1 of the next patch / minor / major release); with "final", the release a candidate promotes to.
+ * The version after `current`: with "rc", the next release candidate (rc.1 of the next patch / minor /
+ * major release; of a candidate, rc.N+1, or rc.1 of a higher release when the level is above the one it
+ * is for: 0.4.2-rc.1 with "minor" is 0.5.0-rc.1); with "final", the release a candidate promotes to.
  */
 export function nextVersion(current, kind, level = "patch") {
     const m = SEMVER.exec(String(current).trim());
@@ -69,10 +70,11 @@ export function nextVersion(current, kind, level = "patch") {
         return `${maj}.${min}.${pat}`;
     }
     if (kind !== "rc") throw new Error(`not a release kind: ${kind} (rc or final)`);
-    if (rc) return `${maj}.${min}.${pat}-rc.${Number(rc[1]) + 1}`;
-    if (pre) throw new Error(`${current} is a pre-release but not rc.N: set the next version by hand`);
+    if (pre && !rc) throw new Error(`${current} is a pre-release but not rc.N: set the next version by hand`);
     const next = {patch: [maj, min, pat + 1], minor: [maj, min + 1, 0], major: [maj + 1, 0, 0]}[level];
     if (!next) throw new Error(`not a level: ${level} (patch, minor or major)`);
+    const covered = {patch: true, minor: pat === 0, major: min === 0 && pat === 0}[level];
+    if (rc && covered) return `${maj}.${min}.${pat}-rc.${Number(rc[1]) + 1}`;
     return `${next.join(".")}-rc.1`;
 }
 
