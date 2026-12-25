@@ -1,4 +1,4 @@
-// control4-z2m 0.6.0-rc.2 - Zigbee2MQTT external extension
+// control4-z2m 0.6.0-rc.3 - Zigbee2MQTT external extension
 // Generated from src/ by tools/build.mjs - edit the TypeScript, not this file.
 
 
@@ -2322,6 +2322,9 @@ var C4Device = class {
   /** The device announced itself (it re-joined or powered up, so its frame counter may have restarted). Default: nothing. */
   noteRejoined() {
   }
+  /** The device restarted without announcing it (its energy counter fell). Default: nothing. */
+  noteRestarted() {
+  }
   /** State to publish once at startup (persisted settings). */
   initialState() {
     return {};
@@ -3848,9 +3851,10 @@ var PowerSensor = class _PowerSensor extends Poller {
     if (typeof last === "number" && count2 < last) {
       offset += last - count2;
       this.dev.saveSetting(ENERGY_OFFSET_KEY, offset);
-      this.dev.log.info(
-        `Control4 ${this.dev.name}: its energy counter fell from ${last} to ${count2} (a reboot restores its last save); the total carries on from ${last}`
+      this.dev.log.warning(
+        `Control4 ${this.dev.name}: it restarted: its energy counter fell from ${last} to ${count2} (its last save); the total carries on from ${last}`
       );
+      this.dev.noteRestarted();
     }
     if (last !== count2) this.dev.saveSetting(ENERGY_RAW_KEY, count2);
     return Math.round((count2 + offset) * ENERGY_WH_PER_COUNT) / 1e3;
@@ -4720,6 +4724,10 @@ var Gen3Device = class extends DmxDevice {
   // -- health read at each start and re-join --------------------------------
   stateReader() {
     return () => this.readHealth();
+  }
+  /** These models send no announce after a restart, so nothing else asks why. */
+  noteRestarted() {
+    this.ctx.link.queueStateRead(this.ieee, () => this.readHealth());
   }
   /** Why it last restarted, its fault status, and its TX power put back if it lost it. */
   async readHealth() {
@@ -6892,6 +6900,7 @@ var IDENTITY_REJOIN_GAP = 4e3;
 var REJOIN_CHECKS = [12e4, 24e4];
 var REJOIN_STUCK_COUNT = 3;
 var REJOIN_STUCK_WINDOW = 3.5 * 60 * 6e4;
+var REJOIN_BURST = 10 * 6e4;
 var REJOIN_REBOOT_DELAY = 3e4;
 var REJOIN_REBOOT_JITTER = 3e4;
 var isCheckinSource = (source) => source === "read_attributes" || source.startsWith("model_report");
@@ -7403,12 +7412,15 @@ var Runtime = class {
    * Count the device's re-joins: at the REJOIN_STUCK_COUNT-th within REJOIN_STUCK_WINDOW
    * since its last reboot (by the link or its Reboot button), ask the link to reboot it;
    * the link decides whether the device can and may be. A reboot it held back leaves the
-   * re-joins counted.
+   * re-joins counted. A repeat within REJOIN_BURST isn't counted, but it does put off a
+   * reboot already due (its checks replace the older announce's).
    */
   watchStuckRejoins(dev, current) {
     const now = this.now();
     const rebooted = this.link.lastRebootAt(dev.ieee) ?? Number.NEGATIVE_INFINITY;
-    const times = [...this.rejoinTimes.get(dev.ieee) ?? [], now].filter((t) => now - t <= REJOIN_STUCK_WINDOW && t > rebooted);
+    const times = (this.rejoinTimes.get(dev.ieee) ?? []).filter((t) => now - t <= REJOIN_STUCK_WINDOW && t > rebooted);
+    const last = times.at(-1);
+    if (last === void 0 || now - last >= REJOIN_BURST) times.push(now);
     this.rejoinTimes.set(dev.ieee, times);
     if (times.length < REJOIN_STUCK_COUNT) return;
     const min = Math.round((now - times[0]) / 6e4);
@@ -7711,7 +7723,7 @@ var Store = class {
 };
 
 // src/core/version.ts
-var VERSION = true ? "0.6.0-rc.2" : "dev";
+var VERSION = true ? "0.6.0-rc.3" : "dev";
 
 // src/z2m/global.ts
 var RUNTIME_KEY = "__control4_z2m_runtime__";
