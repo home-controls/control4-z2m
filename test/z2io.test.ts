@@ -1,6 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 
-import {Rig, tick} from "./rig";
+import {DeliveryError, Rig, tick} from "./rig";
 
 let rig: Rig;
 const IO = "0x000fff00000000f1";
@@ -77,6 +77,52 @@ describe("C4-Z2IO-ZP", () => {
         }
         await p;
         expect(rig.cmds(from).filter((c) => /^c4.z2x.rl[co] /.test(c))).toEqual(["c4.z2x.rlc 1", "c4.z2x.rlo 1"]);
+    });
+
+    describe("in relay mode", () => {
+        const relayFrames = (from: number) => rig.cmds(from).filter((c) => /^c4.z2x.rl[co] /.test(c));
+        beforeEach(async () => {
+            const mode = rig.runtime.set(IO, "io_mode", "relays_2_spst", {message: {}});
+            await tick(50);
+            answerAll();
+            await mode;
+            for (let i = 0; i < 30; i++) {
+                await tick(200);
+                answerAll();
+            }
+        });
+
+        it("releases a pulsed relay that never confirmed it closed: it may have", async () => {
+            const from = rig.transport.sent.length;
+            const p = rig.runtime.set(IO, "relay_1_pulse", "pulse", {message: {}});
+            const failed = expect(p).rejects.toThrow(/relay 1/);
+            await tick(20_000);
+            await failed;
+            expect(relayFrames(from).slice(0, 2)).toEqual(["c4.z2x.rlc 1", "c4.z2x.rlo 1"]);
+        });
+
+        it("takes the module's reply though the frame's acknowledgement was lost", async () => {
+            rig.transport.failWith = (frame) => {
+                const text = frame.data.toString("latin1");
+                if (!text.includes("c4.z2x.rlc")) return undefined;
+                rig.ascii(IO, `0r${text.slice(2, 6)} 000`, true, 197);
+                return new DeliveryError("no ack", "failed");
+            };
+            const p = rig.runtime.set(IO, "relay_1", "ON", {message: {}});
+            await tick(100);
+            expect(await p).toEqual({relay_1: "ON"});
+        });
+
+        it("toggles by the state shown, and refuses a state that is neither on nor off", async () => {
+            rig.states.set(IO, {...rig.last(IO), relay_1: "ON"});
+            const from = rig.transport.sent.length;
+            const p = rig.runtime.set(IO, "relay_1", "TOGGLE", {message: {}});
+            await tick(100);
+            answerAll();
+            expect(await p).toEqual({relay_1: "OFF"});
+            await expect(rig.runtime.set(IO, "relay_1", "", {message: {}})).rejects.toThrow(/ON, OFF or TOGGLE/);
+            expect(relayFrames(from)).toEqual(["c4.z2x.rlo 1"]);
+        });
     });
 
     it("refuses a relay the IO mode does not have", async () => {

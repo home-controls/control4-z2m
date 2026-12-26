@@ -40,6 +40,8 @@ export class Store {
     private data: FileShape = {version: 1, models: {}, devices: {}, handoff: {had: {}, profiles: {}}};
     private timer: NodeJS.Timeout | undefined;
     private lastWritten = "";
+    /** The file on disk couldn't be read or moved aside: nothing is saved over it. */
+    private readOnly = false;
 
     constructor(
         readonly file: string | undefined,
@@ -54,8 +56,11 @@ export class Store {
         let text: string;
         try {
             text = fs.readFileSync(this.file, "utf8");
-        } catch {
-            return; // first run
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") return; // first run
+            // It is there but can't be read (its owner, the disk): the next save would replace it.
+            this.setAside(error);
+            return;
         }
         try {
             const parsed = JSON.parse(text) as Partial<FileShape>;
@@ -69,12 +74,21 @@ export class Store {
             };
             this.lastWritten = this.serialize();
         } catch (error) {
-            this.log.warning(`Control4 store ${this.file} unreadable (${error}); kept as .corrupt, starting empty`);
-            try {
-                fs.renameSync(this.file, `${this.file}.corrupt`);
-            } catch {
-                // nothing to keep
-            }
+            this.setAside(error);
+        }
+    }
+
+    /** Keep a file that can't be used as .corrupt and start empty; when it can't be moved either, never write over it. */
+    private setAside(error: unknown): void {
+        const file = this.file as string;
+        try {
+            fs.renameSync(file, `${file}.corrupt`);
+            this.log.warning(`Control4 store ${file} unreadable (${error}); kept as .corrupt, starting empty`);
+        } catch (moveError) {
+            this.readOnly = true;
+            this.log.error(
+                `Control4 store ${file} unreadable (${error}) and could not be kept as .corrupt (${moveError}): starting empty and saving nothing, so it is not overwritten. Fix the file or its permissions, then restart Zigbee2MQTT`,
+            );
         }
     }
 
@@ -98,7 +112,7 @@ export class Store {
             clearTimeout(this.timer);
             this.timer = undefined;
         }
-        if (!this.file) return;
+        if (!this.file || this.readOnly) return;
         const text = this.serialize();
         if (text === this.lastWritten) return;
         const tmp = `${this.file}.${process.pid}.tmp`;
@@ -106,7 +120,8 @@ export class Store {
             fs.mkdirSync(path.dirname(this.file), {recursive: true});
             const fd = fs.openSync(tmp, "w");
             try {
-                fs.writeSync(fd, text);
+                // Not writeSync: on a nearly full disk that may write part of it and say so only in its result.
+                fs.writeFileSync(fd, text);
                 fs.fsyncSync(fd);
             } finally {
                 fs.closeSync(fd);

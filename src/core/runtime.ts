@@ -450,6 +450,9 @@ export class Runtime {
     seedModel(ieee: string, rawModel: string): string {
         const model = canonicalModel(rawModel);
         if (!modelInfo(model)) throw new Error(`unknown Control4 model '${rawModel}'`);
+        // Another maker's device would get a Control4 record, saved in Zigbee2MQTT's database.
+        if (!isC4Ieee(ieee.toLowerCase())) throw new Error(`${ieee} is not a Control4 device`);
+        if (!this.host.deviceInfo(ieee.toLowerCase())) throw new Error(`Zigbee2MQTT has no device ${ieee}`);
         this.host.store.setModel(ieee, model);
         this.host.setModel(ieee.toLowerCase(), model);
         this.ensureDevice(ieee);

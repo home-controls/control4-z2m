@@ -6,11 +6,13 @@
  */
 
 import {DM_TV_PARAMS, HA_PROFILE, RAMP_IDX_OFF, RAMP_IDX_ON, type TvParam} from "../core/constants";
+import {monotonic} from "../core/link";
 import {CLUSTER_LEVEL, hex2, hex4, moveToLevelWithOnOff, parseHex, pctToBrightness} from "../core/protocol";
-import {type C4Device, type Payload, type SetMeta, toBool, toNumber} from "./base";
+import {type C4Device, type Payload, type SetMeta, toBool, toNumber, toOnOff} from "./base";
 
 export const DEFAULT_ON_LEVEL = 191;
-const LEVEL_SETTLE = 2_000;
+/** A reported level is remembered as "last lit" once it has stood this long: a fade's steps are not it. */
+export const LEVEL_SETTLE = 2_000;
 
 export const ON_TRANSITION_KEY = "on_transition";
 export const OFF_TRANSITION_KEY = "off_transition";
@@ -81,14 +83,15 @@ export class LoadControl {
         return cur > 0 ? cur : DEFAULT_ON_LEVEL;
     }
 
-    /** Send Move-to-Level-with-On/Off (recovering once from a delivery failure). */
-    async moveTo(level: number, transitionSeconds: number): Promise<void> {
+    /** Send Move-to-Level-with-On/Off (recovering once from a delivery failure). False when a newer command overtook it. */
+    async moveTo(level: number, transitionSeconds: number): Promise<boolean> {
         const dev = this.dev;
         const tenths = Math.round(transitionSeconds * 10);
         dev.log.debug(`Control4 ${dev.name} -> ZCL move_to_level_with_on_off level=${level} transition=${tenths / 10}s`);
         this.options.onMove?.(tenths / 10, level);
+        let latest: boolean;
         try {
-            await dev.ctx.link.sendWithRecovery(
+            latest = await dev.ctx.link.sendWithRecovery(
                 dev.ieee,
                 () =>
                     dev.sendFrame({
@@ -104,16 +107,18 @@ export class LoadControl {
             this.options.onSent?.(false);
             throw error;
         }
-        this.options.onSent?.(true);
+        // Overtaken: the fade under way is the newer command's, which reports its own delivery.
+        if (latest) this.options.onSent?.(true);
+        return latest;
     }
 
     /**
      * A fade the dimmer runs itself: `0i<seq> c4.dm.rtl 00 <level %> <ms>`, one frame
      * for a fade of any length, where a ZCL level command takes the dimmer's stored
      * fades. The target is held to the dimmer's min / max brightness. Returns the level
-     * (0-254) it fades to.
+     * (0-254) it fades to, or undefined when a newer command overtook it.
      */
-    async fadeTo(level: number, seconds: number): Promise<number> {
+    async fadeTo(level: number, seconds: number): Promise<number | undefined> {
         const dev = this.dev;
         let pct = level <= 0 ? 0 : Math.max(1, Math.min(100, Math.round((level * 100) / 254)));
         if (pct > 0 && this.options.clampPct) {
@@ -136,40 +141,37 @@ export class LoadControl {
         const text = `c4.dm.rtl 00 ${hex2(pct)} ${ms.toString(16).padStart(8, "0")}`;
         dev.log.debug(`Control4 ${dev.name} -> hardware fade to ${pct} % over ${seconds}s (${text})`);
         this.options.onMove?.(seconds, level);
+        let latest: boolean;
         try {
-            await dev.ctx.link.sendWithRecovery(dev.ieee, () => dev.sendText(`0i${hex4(dev.nextSeq())} ${text}`), "fade command");
+            latest = await dev.ctx.link.sendWithRecovery(dev.ieee, () => dev.sendText(`0i${hex4(dev.nextSeq())} ${text}`), "fade command");
         } catch (error) {
             this.options.onSent?.(false);
             throw error;
         }
+        if (!latest) return undefined;
         this.options.onSent?.(true);
         return level;
     }
 
     /** /set for state / brightness / transition (one call per message). */
-    async set(meta: SetMeta, dimmable: boolean): Promise<Payload> {
-        const msg = meta.message;
-        const transitionOverride = msg.transition !== undefined ? toNumber(msg.transition, 0, 6553) : undefined;
-        let state = msg.state !== undefined ? String(msg.state).toUpperCase() : undefined;
-        const brightness = dimmable && msg.brightness !== undefined ? Math.round(toNumber(msg.brightness, 0, 254)) : undefined;
-        const current = String(this.dev.state().state ?? "OFF").toUpperCase();
-        if (state === "TOGGLE") state = current === "ON" ? "OFF" : "ON";
+    async set(meta: SetMeta, dimmable: boolean): Promise<Payload | undefined> {
+        const {on, brightness, transition: transitionOverride} = lightRequest(meta.message, dimmable, () => this.dev.isOn());
         // A transition asked for: the dimmer fades itself, for exactly that long.
         const hardware = this.options.hardwareFade !== undefined && transitionOverride !== undefined && transitionOverride > 0;
         const fadeFor = (level: number) => hardware && (this.options.fadeAllowed?.(level) ?? true);
 
-        if (state === "OFF" || (brightness === 0 && state !== "ON")) {
-            if (fadeFor(0)) {
-                await this.fadeTo(0, transitionOverride as number);
-                return {state: "OFF"};
-            }
+        // A command a newer one overtook publishes nothing: the newer one says what the load does.
+        if (on === false || (brightness === 0 && on !== true)) {
+            if (fadeFor(0)) return (await this.fadeTo(0, transitionOverride as number)) === undefined ? undefined : {state: "OFF"};
             const t = Math.max(transitionOverride ?? this.offTransition(), this.options.minOffTransition ?? 0);
-            await this.moveTo(0, t);
-            return {state: "OFF"};
+            return (await this.moveTo(0, t)) ? {state: "OFF"} : undefined;
         }
         let level = brightness !== undefined && brightness > 0 ? brightness : this.onLevel();
-        if (fadeFor(level)) level = await this.fadeTo(level, transitionOverride as number);
-        else await this.moveTo(level, Math.max(transitionOverride ?? this.onTransition(), this.options.minOnTransition ?? 0));
+        if (fadeFor(level)) {
+            const faded = await this.fadeTo(level, transitionOverride as number);
+            if (faded === undefined) return undefined;
+            level = faded;
+        } else if (!(await this.moveTo(level, Math.max(transitionOverride ?? this.onTransition(), this.options.minOnTransition ?? 0)))) return undefined;
         if (!dimmable) return {state: "ON"};
         return {state: "ON", brightness: level};
     }
@@ -201,6 +203,9 @@ export class LoadControl {
         if (key === "set_on_ramp") await apply(RAMP_IDX_ON, v.time_ms);
         else if (key === "set_off_ramp") await apply(RAMP_IDX_OFF, v.time_ms);
         else if (key === "set_on_off_ramps") {
+            // Both checked before either is written.
+            toNumber(v.on_time_ms, 0, 0xffff);
+            toNumber(v.off_time_ms, 0, 0xffff);
             await apply(RAMP_IDX_ON, v.on_time_ms);
             await apply(RAMP_IDX_OFF, v.off_time_ms);
         }
@@ -216,6 +221,26 @@ export class LoadControl {
         this.dev.saveSetting(key, seconds);
         return {[key]: seconds};
     }
+}
+
+/**
+ * What a /set asks of a light: on or off, a brightness (0-254), a fade time (s), each
+ * undefined when absent. A null counts as absent, as Zigbee2MQTT's own converters take it.
+ * Throws on a value that says neither, and on a message with only a transition (it used to
+ * turn the light on).
+ */
+export function lightRequest(
+    msg: Payload,
+    dimmable: boolean,
+    isOn: () => boolean,
+    maxTransition = 6553,
+): {on: boolean | undefined; brightness: number | undefined; transition: number | undefined} {
+    const given = (v: unknown) => v !== undefined && v !== null;
+    const on = given(msg.state) ? toOnOff(msg.state, isOn) : undefined;
+    const brightness = dimmable && given(msg.brightness) ? Math.round(toNumber(msg.brightness, 0, 254)) : undefined;
+    const transition = given(msg.transition) ? toNumber(msg.transition, 0, maxTransition) : undefined;
+    if (on === undefined && brightness === undefined) throw new Error(dimmable ? "a state or a brightness is needed" : "a state is needed");
+    return {on, brightness, transition};
 }
 
 /**
@@ -314,7 +339,7 @@ export class FadeHold {
 
     /** Keep the window open at least `ms` from now (never shortens it). */
     private arm(fade: NonNullable<typeof this.fade>, ms: number): void {
-        const endsAt = Date.now() + ms;
+        const endsAt = monotonic() + ms;
         if (fade.timer && endsAt <= fade.endsAt) return;
         this.dev.cancel(fade.timer);
         fade.endsAt = endsAt;

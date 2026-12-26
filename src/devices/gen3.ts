@@ -35,7 +35,7 @@ import {LED_BRIGHTNESS_KEY, type LedSelect, LedWriter} from "../core/leds";
 import type {StateReadResult} from "../core/link";
 import {buildZclCommand, CLUSTER_ON_OFF, hex2, lastValue, parseHex, pctToBrightness, scaleHex} from "../core/protocol";
 import {AnimationKeys} from "./animkeys";
-import {type C4Device, type Payload, type SetMeta, toBool, toNumber} from "./base";
+import {type C4Device, type Payload, type SetMeta, toBool, toNumber, toOnOff} from "./base";
 import {FadeHold, LoadControl, OFF_TRANSITION_KEY, ON_TRANSITION_KEY, TvParams} from "./dimming";
 import {autoRebootOptionOn, SETTINGS_READ_DELAY, SETTINGS_READ_KEY, sendReboot} from "./dm";
 import {DmxDevice} from "./dmx";
@@ -293,6 +293,7 @@ export abstract class Gen3Device extends DmxDevice {
     async readSettings(): Promise<StateReadResult> {
         if (this.stopped || this.setting(SETTINGS_READ_KEY) !== undefined) return "skipped";
         const read: Payload = {};
+        const mark = this.settingMark();
         let complete = true;
         for (const r of this.settingReads()) {
             const reply = await this.get(r.prop);
@@ -304,6 +305,8 @@ export abstract class Gen3Device extends DmxDevice {
             if (reply.status !== "000") continue;
             Object.assign(read, r.parse(reply.values) ?? {});
         }
+        // One set while this read ran is newer than what the read found.
+        for (const key of Object.keys(read)) if (this.settingWrittenSince(mark, key)) delete read[key];
         this.applyRead(read);
         if (!complete) return "failed";
         this.saveSetting(SETTINGS_READ_KEY, Date.now());
@@ -476,9 +479,12 @@ export abstract class Gen3Device extends DmxDevice {
         }
         const modeSlot = this.led.modes.get(key);
         if (modeSlot !== undefined) {
-            // The user picked a mode: a slot borrowed for a status colour is theirs again.
+            const out = await super.setValue(key, value, meta);
+            // The user picked a mode, and it went out: a slot borrowed for a status colour is theirs
+            // again. Refused or lost, the slot stays borrowed, so a clear still gives it back.
             this.anim?.animator.forgetBorrowed(modeSlot);
             this.noteBorrow(modeSlot, false);
+            return out;
         }
         if (this.anim?.handles(key)) return this.anim.set(key, value);
         return super.setValue(key, value, meta);
@@ -886,8 +892,9 @@ export class Sw120277 extends PaddleDevice {
         else if (b === "load_off") this.publish({state: "OFF"});
     }
 
-    private async onOff(on: boolean): Promise<void> {
-        await this.ctx.link.sendWithRecovery(
+    /** False when a newer command overtook it. */
+    private async onOff(on: boolean): Promise<boolean> {
+        return this.ctx.link.sendWithRecovery(
             this.ieee,
             () =>
                 this.sendFrame({
@@ -903,10 +910,8 @@ export class Sw120277 extends PaddleDevice {
 
     override async setValue(key: string, value: unknown, meta: SetMeta): Promise<Payload | undefined> {
         if (key === "state") {
-            let s = String(value).toUpperCase();
-            if (s === "TOGGLE") s = String(this.state().state ?? "OFF").toUpperCase() === "ON" ? "OFF" : "ON";
-            await this.onOff(s === "ON");
-            return {state: s === "ON" ? "ON" : "OFF"};
+            const on = toOnOff(value, () => this.isOn());
+            return (await this.onOff(on)) ? {state: on ? "ON" : "OFF"} : undefined;
         }
         if (key === "paddle_local_control") return this.setLocalControl(value);
         return super.setValue(key, value, meta);

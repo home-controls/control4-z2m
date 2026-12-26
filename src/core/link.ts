@@ -125,6 +125,12 @@ const sleep = (ms: number) =>
         (t as NodeJS.Timeout).unref?.();
     });
 
+/**
+ * Milliseconds on a clock that only runs forward. Whatever paces a send uses it: with the
+ * wall clock, a step back of an hour (NTP, a restored VM) held every frame for that hour.
+ */
+export const monotonic = (): number => performance.now();
+
 export function isDeliveryFailure(error: unknown): boolean {
     return error instanceof DeliveryError || (error as Error)?.name === "DeliveryError" || (error as Error)?.name === "TimeoutError";
 }
@@ -159,6 +165,8 @@ export class Link {
     private waiting: {ieee: string; urgent: boolean; go: () => void; fail: (e: Error) => void}[] = [];
     /** Devices with a load command under way (sendWithRecovery): their frames skip the window. */
     private loadCommands = new Map<string, number>();
+    /** Each load's newest command (sendWithRecovery): an older one is not retried over it. */
+    private loadTokens = new Map<string, number>();
 
     constructor(private readonly host: LinkHost) {
         this.startedAt = host.now();
@@ -177,7 +185,7 @@ export class Link {
 
     /** `waited`: how long the frame already waited for the send window. */
     async waitTurn(ieee: string, waited = 0): Promise<void> {
-        const now = this.host.now();
+        const now = monotonic();
         const slot = Math.max(now, this.nextDev.get(ieee) ?? 0, this.nextGlobal);
         this.nextDev.set(ieee, slot + SEND_GAP_DEVICE);
         this.nextGlobal = slot + SEND_GAP_GLOBAL;
@@ -203,7 +211,7 @@ export class Link {
      */
     async transmit<T>(ieee: string, send: () => Promise<T>, urgent = false): Promise<T> {
         if (this.stopped) throw new Error("Control4: link stopped");
-        const queuedAt = this.host.now();
+        const queuedAt = monotonic();
         await new Promise<void>((go, fail) => {
             this.waiting.push({ieee, urgent, go, fail});
             this.pump();
@@ -218,7 +226,7 @@ export class Link {
             this.pump();
         };
         try {
-            await this.waitTurn(ieee, this.host.now() - queuedAt);
+            await this.waitTurn(ieee, monotonic() - queuedAt);
             hold = setTimeout(release, TX_SLOT_HOLD_MAX);
             hold.unref?.();
             return await send();
@@ -447,7 +455,8 @@ export class Link {
             await dev.sendText(`0g${seq} ${prop}`);
         } catch (error) {
             this.host.log.debug(`Control4: get ${prop} on ${dev.ieee} failed: ${error}`);
-            this.pending.delete(key);
+            // Only the acknowledgement was lost when the reply is already in: the device answered.
+            if (!this.pending.delete(key)) return reply;
             return undefined;
         }
         if (this.pending.has(key)) {
@@ -573,7 +582,7 @@ export class Link {
         if (this.stopped) return;
         const queued = this.stateReads.get(ieee);
         if (queued) queued.run = run;
-        else this.stateReads.set(ieee, {at: this.host.now() + delay, run, tries: 0});
+        else this.stateReads.set(ieee, {at: monotonic() + delay, run, tries: 0});
         this.wakeReads?.();
         void this.drainStateReads();
     }
@@ -593,7 +602,7 @@ export class Link {
                 for (const entry of this.stateReads) if (!next || entry[1].at < next[1].at) next = entry;
                 if (!next) return;
                 const [ieee, job] = next;
-                const wait = job.at - this.host.now();
+                const wait = job.at - monotonic();
                 if (wait > 0) {
                     await new Promise<void>((resolve) => {
                         const done = () => {
@@ -615,7 +624,7 @@ export class Link {
                     this.host.log.debug(`Control4: state read of ${ieee} failed: ${error}`);
                 }
                 if (result === "failed" && job.tries < STATE_READ_RETRIES.length && !this.stateReads.has(ieee) && !this.stopped) {
-                    this.stateReads.set(ieee, {at: this.host.now() + STATE_READ_RETRIES[job.tries], run: job.run, tries: job.tries + 1});
+                    this.stateReads.set(ieee, {at: monotonic() + STATE_READ_RETRIES[job.tries], run: job.run, tries: job.tries + 1});
                 }
                 if (result !== "skipped") await sleep(STATE_READ_GAP);
             }
@@ -626,19 +635,41 @@ export class Link {
 
     // -- recovery -----------------------------------------------------------------
 
-    async sendWithRecovery<T>(ieee: string, send: () => Promise<T>, label: string): Promise<T> {
+    /**
+     * Send a load command, once more after a delivery failure. False when a newer command
+     * for the same `load` (a device's channel; "" when it has one load) was given meanwhile:
+     * this one is not sent again, or an ON that got no confirmation would undo the OFF that
+     * followed it, and its caller must not publish what it asked for.
+     */
+    async sendWithRecovery(ieee: string, send: () => Promise<unknown>, label: string, load = ""): Promise<boolean> {
+        const key = `${ieee}:${load}`;
+        const token = (this.loadTokens.get(key) ?? 0) + 1;
+        this.loadTokens.set(key, token);
+        const latest = () => this.loadTokens.get(key) === token;
+        const superseded = () => {
+            this.host.log.debug(`Control4: ${label} to ${ieee} was overtaken by a newer one - not sent again`);
+            return false;
+        };
         // A load command is someone at a switch: its frames skip the send window.
         this.loadCommands.set(ieee, (this.loadCommands.get(ieee) ?? 0) + 1);
         try {
-            return await send();
+            await send();
+            return latest();
         } catch (error) {
             if (!isDeliveryFailure(error)) throw error;
+            if (!latest()) return superseded();
             this.host.log.info(`Control4: ${label} to ${ieee} failed (${(error as Error).message}) - refreshing routes, retrying in ${RETRY_DELAY / 1000}s`);
             this.requestRouteRefresh(`${label} to ${ieee} failed`);
             await sleep(RETRY_DELAY);
-            const result = await send();
+            if (!latest()) return superseded();
+            try {
+                await send();
+            } catch (retryError) {
+                if (!latest() && isDeliveryFailure(retryError)) return superseded();
+                throw retryError;
+            }
             this.host.log.info(`Control4: ${label} to ${ieee} succeeded on retry`);
-            return result;
+            return latest();
         } finally {
             const n = (this.loadCommands.get(ieee) ?? 1) - 1;
             if (n > 0) this.loadCommands.set(ieee, n);

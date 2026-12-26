@@ -59,7 +59,9 @@ export function parseColour(value: unknown, fallback: Rgb = [0, 0, 0]): Rgb {
     if (value === undefined || value === null) return fallback;
     if (Array.isArray(value)) {
         if (value.length !== 3) throw new Error(`colour ${JSON.stringify(value)} needs exactly 3 components`);
-        return value.map((c) => Math.max(0, Math.min(255, Math.trunc(Number(c))))) as Rgb;
+        const parts = value.map((c) => (c === null || c === "" ? Number.NaN : Math.trunc(Number(c))));
+        if (parts.some((c) => !Number.isFinite(c))) throw new Error(`colour ${JSON.stringify(value)} needs numbers`);
+        return parts.map((c) => Math.max(0, Math.min(255, c))) as Rgb;
     }
     if (typeof value === "boolean") throw new Error(`colour ${value} is not a colour`);
     if (typeof value === "number") {
@@ -71,8 +73,8 @@ export function parseColour(value: unknown, fallback: Rgb = [0, 0, 0]): Rgb {
         .toLowerCase()
         .replace(/[\s-]+/g, "_");
     if (!text) return fallback;
-    if (text in PALETTE_RGB) return PALETTE_RGB[text];
-    if (text in STATUS_COLOURS) return PALETTE_RGB[STATUS_COLOURS[text]];
+    if (Object.hasOwn(PALETTE_RGB, text)) return PALETTE_RGB[text];
+    if (Object.hasOwn(STATUS_COLOURS, text)) return PALETTE_RGB[STATUS_COLOURS[text]];
     let hex = text.startsWith("#") ? text.slice(1) : text;
     if (/^[0-9a-f]{3}$/.test(hex)) hex = [...hex].map((c) => c + c).join("");
     if (/^[0-9a-f]{6}$/.test(hex)) return hexRgb(hex);
@@ -366,6 +368,8 @@ export class Animator {
     private lastSent = new Map<number, string>();
     /** dmx: follow-load LEDs switched to programmed mode for a status colour, to give back when it clears. */
     private borrowed = new Set<number>();
+    /** Those of them whose switch to programmed mode was not confirmed. */
+    private unconfirmedBorrows = new Set<number>();
     private dmWant = new Map<number, [string, string] | undefined>();
     private dmShown = new Map<number, [string | undefined, string | undefined]>();
     private dmPainting = false;
@@ -400,6 +404,24 @@ export class Animator {
     /** A status colour / effect or an animation is on the LEDs (else the device shows its own stored colours). */
     get painting(): boolean {
         return this.status.size > 0 || this.statusEffect !== undefined || this.animating;
+    }
+
+    /**
+     * A status colour, a status effect or an animation is on this LED, in the slot its stored
+     * colour would be written to. A stored colour set now would paint over it, and nothing would
+     * paint it back; it shows once the status clears. On a dmx LED in another mode than
+     * push/release the two have slots of their own.
+     */
+    covers(btn: number): boolean {
+        if (this.protocol === "dmx" && this.dmxMode(btn) !== "push_release") return false;
+        return this.status.has(btn) || this.statusEffect?.buttons.includes(btn) === true || (this.animating && this.overlayButtons.includes(btn));
+    }
+
+    /** This LED's stored colour was just written to the slot a status uses: the next status goes out, whatever was sent last. */
+    noteOverwritten(btn: number): void {
+        if (this.protocol === "dmx" && this.dmxMode(btn) !== "push_release") return;
+        this.lastSent.delete(btn);
+        this.dmShown.delete(btn);
     }
 
     state() {
@@ -505,11 +527,12 @@ export class Animator {
         };
         // Only a slot known to follow the load is borrowed: one whose mode isn't known yet
         // (before the settings read) keeps it, and gets the colour as param 05 alone.
-        if (this.dmxMode(btn) === "follow_load" && !this.borrowed.has(btn)) {
+        if (this.dmxMode(btn) === "follow_load" && (!this.borrowed.has(btn) || this.unconfirmedBorrows.has(btn))) {
+            // Not delivered, or only not confirmed: it stays borrowed, so a clear gives it back
+            // whichever it was, and the next paint asks for the mode again.
             const borrowLost = (ok: boolean) => {
                 if (ok || !this.borrowed.has(btn)) return;
-                this.borrowed.delete(btn);
-                this.host.onBorrow?.(btn, false);
+                this.unconfirmedBorrows.add(btn);
                 this.lastSent.delete(btn);
                 if (heal) this.noteLost();
             };
@@ -517,6 +540,7 @@ export class Animator {
                 if (heal) this.noteLost();
                 return;
             }
+            this.unconfirmedBorrows.delete(btn);
             this.borrowed.add(btn);
             this.host.onBorrow?.(btn, true);
         }
@@ -549,10 +573,13 @@ export class Animator {
             if (heal) this.noteLost();
             return;
         }
-        this.engine.tx.submit(this.host, `c4.dmx.led ${hex2(btn)} 05 ${this.host.idleHex(btn)}`);
+        const coloured = this.engine.tx.submit(this.host, `c4.dmx.led ${hex2(btn)} 05 ${this.host.idleHex(btn)}`, lost);
         this.borrowed.delete(btn);
+        this.unconfirmedBorrows.delete(btn);
         this.host.onBorrow?.(btn, false);
         this.lastSent.set(btn, "stored");
+        // Its mode may be back while the status colour still shows: both frames, or it is tried again.
+        if (!coloured) lost(false);
     }
 
     /**
@@ -566,6 +593,7 @@ export class Animator {
 
     /** dmx: the slot's mode was set from outside: it is no longer borrowed, and its next paint goes out. */
     forgetBorrowed(btn: number): void {
+        this.unconfirmedBorrows.delete(btn);
         this.borrowed.delete(btn);
         this.lastSent.delete(btn);
     }
@@ -801,7 +829,7 @@ export class Animator {
         }
         const effect = options.effect;
         if (effect && effect !== "none" && effect !== "solid") {
-            if (!(effect in EFFECTS)) throw new Error(`unknown effect '${effect}'`);
+            if (!Object.hasOwn(EFFECTS, effect)) throw new Error(`unknown effect '${effect}'`);
             const step = options.interval ?? (EFFECT_DEFAULT_INTERVAL[effect] ?? 600) * 3;
             const colour = options.colour ?? (targets.length ? this.status.get(targets[0]) : undefined) ?? [255, 255, 255];
             this.statusEffect = {
@@ -850,7 +878,7 @@ export class Animator {
             this.emit(this.statusFrame(), force, this.pressed, true);
             const run: Run = {cancelled: false};
             this.statusRun = run;
-            void this.loop(spec, run, false, true);
+            this.runLoop(spec, run, false, true);
             return;
         }
         this.emit(this.statusFrame(), force, this.pressed, true);
@@ -889,7 +917,7 @@ export class Animator {
     // -- overlays ---------------------------------------------------------------
 
     async play(input: EffectSpec): Promise<boolean> {
-        if (!(input.effect in EFFECTS)) throw new Error(`unknown effect '${input.effect}'`);
+        if (!Object.hasOwn(EFFECTS, input.effect)) throw new Error(`unknown effect '${input.effect}'`);
         const spec = resolveSpec(input);
         if (!spec.buttons.length) spec.buttons = [...this.buttons];
         if (this.protocol === "dm") spec.interval = Math.max(DM_STEP_PER_LED * Math.max(1, spec.buttons.length), spec.interval);
@@ -916,7 +944,7 @@ export class Animator {
         this.overlayButtons = [...spec.buttons];
         for (const b of spec.buttons) this.painted.add(b);
         if (!wasAnimating) this.host.onNotifying(true);
-        void this.loop(spec, run, spec.restore);
+        this.runLoop(spec, run, spec.restore);
         return true;
     }
 
@@ -931,9 +959,16 @@ export class Animator {
         if (restore) await this.applyStatus(true);
     }
 
+    /** Run an effect in the background; what it throws is logged, never left as an unhandled rejection. */
+    private runLoop(spec: EffectSpec, run: Run, restore: boolean, mergeStatus = false): void {
+        this.loop(spec, run, restore, mergeStatus).catch((error) =>
+            this.engine.log.warning(`Control4 LED [${this.host.name}]: ${spec.effect} stopped: ${error}`),
+        );
+    }
+
     private async loop(spec: EffectSpec, run: Run, restore: boolean, mergeStatus = false): Promise<void> {
         const generator = EFFECTS[spec.effect];
-        const deadline = spec.duration === undefined ? undefined : Date.now() + spec.duration;
+        const deadline = spec.duration === undefined ? undefined : performance.now() + spec.duration;
         let cycles = 0;
         try {
             outer: for (;;) {
@@ -947,7 +982,7 @@ export class Animator {
                     this.emit(out, false, mergeStatus ? this.pressedOutside(f) : undefined);
                     await sleep(spec.interval);
                     if (run.cancelled) break outer;
-                    if (deadline !== undefined && Date.now() >= deadline) break outer;
+                    if (deadline !== undefined && performance.now() >= deadline) break outer;
                 }
                 cycles++;
                 if (spec.count && cycles >= spec.count) break;
@@ -1024,7 +1059,7 @@ function num(v: unknown, min: number, max: number, fallback: number): number {
 
 export async function ledEffect(animator: Animator, data: Obj): Promise<boolean> {
     const effect = String(data.effect ?? "blink");
-    if (!(effect in EFFECTS)) throw new Error(`unknown effect '${effect}' (one of ${Object.keys(EFFECTS).join(", ")})`);
+    if (!Object.hasOwn(EFFECTS, effect)) throw new Error(`unknown effect '${effect}' (one of ${Object.keys(EFFECTS).join(", ")})`);
     let interval: number | undefined = data.interval !== undefined ? num(data.interval, 0.05, 10, 0.4) * 1000 : undefined;
     if (interval === undefined && data.speed !== undefined) interval = num(data.speed, 50, 10000, 400);
     if (interval === undefined) interval = EFFECT_DEFAULT_INTERVAL[effect] ?? 400;
@@ -1059,11 +1094,11 @@ export async function ledStatus(animator: Animator, data: Obj): Promise<void> {
     if (raw !== undefined) colour = parseColour(raw);
     else if (data.state !== undefined) {
         const st = String(data.state);
-        if (!(st in STATUS_COLOURS)) throw new Error(`unknown state '${st}' (one of ${Object.keys(STATUS_COLOURS).join(", ")})`);
+        if (!Object.hasOwn(STATUS_COLOURS, st)) throw new Error(`unknown state '${st}' (one of ${Object.keys(STATUS_COLOURS).join(", ")})`);
         colour = parseColour(STATUS_COLOURS[st]);
     }
     const effect = data.effect === undefined ? undefined : String(data.effect);
-    if (effect !== undefined && effect !== "none" && !(effect in EFFECTS)) throw new Error(`unknown effect '${effect}'`);
+    if (effect !== undefined && effect !== "none" && !Object.hasOwn(EFFECTS, effect)) throw new Error(`unknown effect '${effect}'`);
     const pressedRaw = data.pressed_color ?? data.pressed_colour;
     const pressed = pressedRaw === undefined || pressedRaw === null || pressedRaw === "" ? undefined : parseColour(pressedRaw);
     const clear = Boolean(data.clear);

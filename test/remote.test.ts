@@ -542,6 +542,49 @@ describe("list tags", () => {
     });
 });
 
+describe("lists shown over each other", () => {
+    const gi = (list: string) => rig.ascii(R260, `0i0009 c4.ln.gi ${list} 0000 0005`);
+    /** The labels sent for a list, as one string. */
+    const labels = (from: number) => rig.cmds(from).filter((c) => c.startsWith("c4.ln.gi") || c.includes("Off") || c.includes("Lamp"));
+
+    beforeEach(() => hear(R260));
+
+    it("keeps the newer list when the older one turns out undelivered", async () => {
+        rig.transport.failWith = (frame) =>
+            frame.data.toString("latin1").includes("c4.ln.sl 0002") ? Object.assign(new Error("asleep"), {name: "DeliveryError"}) : undefined;
+        const a = rig.runtime.set(R260, "show_list", {title: "A", items: ["Lamp"]}, {message: {}});
+        const b = rig.runtime.set(R260, "show_list", {title: "B", items: ["Off"]}, {message: {}});
+        await tick(500);
+        await Promise.all([a, b]);
+        const from = rig.transport.sent.length;
+        gi("0003");
+        await tick(100);
+        expect(labels(from).join()).toContain("Off");
+    });
+
+    it("keeps each list's icons on its own items", async () => {
+        rig.transport.latency = 150;
+        const a = rig.runtime.set(R260, "show_list", {title: "A", items: ["[light_on]Lamp"]}, {message: {}});
+        const b = rig.runtime.set(R260, "show_list", {title: "B", items: ["Off"]}, {message: {}});
+        await tick(1_000);
+        await Promise.all([a, b]);
+        const from = rig.transport.sent.length;
+        gi("0003");
+        await tick(300);
+        expect(labels(from).join()).toContain("\x01Off");
+    });
+
+    it("cuts a label too long for a frame of its own, and still sends the next page's", async () => {
+        await set(R260, "show_list", {title: "A", items: ["L".repeat(100), "Off"]});
+        const from = rig.transport.sent.length;
+        gi("0002");
+        await tick(100);
+        const [frame] = rig.transport.sent.slice(from);
+        expect(frame.text).toContain("LLLL");
+        expect(frame.frame.data.length).toBeLessThanOrEqual(70);
+    });
+});
+
 describe("list ids", () => {
     it("never uses list 0001 (an SR260 draws it as a heading, not a menu), and wraps past it", async () => {
         await set(R260, "show_list", {title: "Watch", items: "A|B"});
@@ -742,6 +785,17 @@ describe("SR260 settings and actions", () => {
         keyPress();
         await tick(1_000);
         expect(rig.cmds(from).filter((c) => !/^c4\.zr\.\w+$/.test(c))).toEqual(['c4.ln.ri "Home" ""', "c4.zr.blb 50", "c4.zr.fr 01 05"]);
+    });
+
+    it("doesn't send a held value over a newer one set as the remote woke", async () => {
+        await tick(25_000); // asleep
+        await set(R260, "backlight", 20);
+        const from = rig.transport.sent.length;
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        const p = rig.runtime.set(R260, "backlight", 80, {message: {backlight: 80}});
+        await tick(3_000);
+        expect(await p).toEqual({backlight: 80});
+        expect(rig.cmds(from).filter((c) => /^c4\.zr\.blb ./.test(c))).toEqual(["c4.zr.blb 50"]);
     });
 
     it("shows the volume bar only while awake", async () => {

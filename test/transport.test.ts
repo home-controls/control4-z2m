@@ -41,6 +41,22 @@ let transport: EmberTransport | undefined;
 afterEach(() => transport?.stop());
 
 describe("EmberTransport on the real herdsman EmberAdapter", () => {
+    it("still confirms a send whose message tag an unconfirmed older one had", async () => {
+        vi.useFakeTimers();
+        const adapter = makeAdapter();
+        adapter.ezsp.send = async () => [0, 10]; // the 7-bit tag came round again
+        transport = new EmberTransport(adapter, silent);
+        transport.start(() => true);
+        const frame = {profile: PROFILE_BUTTON, cluster: 1, srcEp: 1, dstEp: 1, data: Buffer.from("x")};
+        const older = expect(transport.send(0x1111, frame)).rejects.toThrow(/confirmation/);
+        await vi.advanceTimersByTimeAsync(11_000);
+        const newer = transport.send(0x2222, frame);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await older;
+        adapter.ezsp.emit("messageSent", 0, 0, 0x2222, {profileId: PROFILE_BUTTON}, 10);
+        await expect(newer).resolves.toBeUndefined();
+    });
+
     it("recognises the adapter", () => {
         expect(EmberAdapter).toBeTypeOf("function");
         const adapter = makeAdapter();

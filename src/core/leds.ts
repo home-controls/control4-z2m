@@ -136,14 +136,36 @@ export class LedWriter {
         }
     }
 
+    /** A status colour or an animation has the LED: see Animator.covers. */
+    private covered(slot: number): boolean {
+        return this.dev.ctx.anim.get(this.dev.ieee)?.covers(slot) === true;
+    }
+
+    /**
+     * True when the LED is covered: this colour is not written over the status, whose clear
+     * paints the stored one. What the slot shows is then no longer ours to know.
+     */
+    private leaveCovered(slot: number, param: string): boolean {
+        if (!this.covered(slot)) return false;
+        const key = `${slot}:${param}`;
+        this.bump(key); // a fade still drawing it stops
+        this.queued.delete(key);
+        this.lastSent.delete(key);
+        return true;
+    }
+
+    private noteOverwritten(slot: number): void {
+        this.dev.ctx.anim.get(this.dev.ieee)?.noteOverwritten(slot);
+    }
+
     /** Scaled hex for a palette entry at the current LED brightness. */
     scaled(colour: unknown): string {
         return scaleHex(paletteHex(colour), this.brightness());
     }
 
     /**
-     * Write a colour to slots. A slot already showing it is skipped. Returns how
-     * many slots were written (or started fading).
+     * Write a colour to slots. A slot already showing it is skipped, and so is one a status
+     * colour is on (leaveCovered). Returns how many slots were written (or started fading).
      */
     async apply(slots: number[], verb: LedVerb, colour: unknown): Promise<number> {
         const hex = this.scaled(colour);
@@ -156,17 +178,21 @@ export class LedWriter {
             const param = idle ? "04" : "03";
             let written = 0;
             for (const i of slots) {
+                // Only the idle colour comes back at a clear; a pressed one is written now or never.
+                if (idle && this.leaveCovered(i, param)) continue;
                 const build = (c: string) => `c4.dmx.led ${hex2(i)} ${param} ${c}`;
                 const wrote = await this.crossfade(i, param, build, hex, fade, () =>
                     link.scheduleVerify(
                         dev,
                         `dmx led ${hex2(i)} ${param}`,
                         `c4.dmx.led ${hex2(i)} ${param}`,
-                        (values) => values[values.length - 1].toLowerCase() === hex,
+                        // A status colour set since has the slot: what it holds is not a lost write.
+                        (values) => this.covered(i) || values[values.length - 1].toLowerCase() === hex,
                         () => dev.trySet(build(hex)),
                     ),
                 );
                 if (wrote) written++;
+                if (wrote && idle) this.noteOverwritten(i);
             }
             return written;
         }
@@ -174,6 +200,7 @@ export class LedWriter {
         if (this.protocol === "dm") {
             const b = slots[0] ?? 0;
             const suffix = idle ? "f" : "o";
+            if (this.leaveCovered(b, suffix)) return 0;
             if (this.unchanged(`${b}:${suffix}`, hex)) return 0;
             const write = async () => {
                 const ok = await dev.trySet(`c4.dm.l${b}${suffix} ${hex}`);
@@ -182,9 +209,17 @@ export class LedWriter {
                 return ok;
             };
             await this.send(`${b}:${suffix}`, hex, write);
+            this.noteOverwritten(b);
             // c4.dm.is: level, default-on level, on-ramp, off-ramp, top-on, top-off, bottom-on, bottom-off, flags
             const field = 4 + 2 * b + (suffix === "o" ? 0 : 1);
-            void link.scheduleVerify(dev, `dm led ${b}${suffix}`, "c4.dm.is", (values) => values[field].toLowerCase() === hex, write, DM_LED_THROTTLE);
+            void link.scheduleVerify(
+                dev,
+                `dm led ${b}${suffix}`,
+                "c4.dm.is",
+                (values) => this.covered(b) || values[field].toLowerCase() === hex,
+                write,
+                DM_LED_THROTTLE,
+            );
             return 1;
         }
 
@@ -194,8 +229,9 @@ export class LedWriter {
             if (idle) {
                 const store = !this.unchanged(`${i}:lf`, hex);
                 if (store) await this.send(`${i}:lf`, hex, () => dev.trySet(`c4.kp.lf ${hex2(i)} ${hex}`));
-                const shown = await this.crossfade(i, "lv", (c) => `c4.kp.lv ${hex2(i)} ${c}`, hex, fade);
+                const shown = !this.leaveCovered(i, "lv") && (await this.crossfade(i, "lv", (c) => `c4.kp.lv ${hex2(i)} ${c}`, hex, fade));
                 if (store || shown) written++;
+                if (shown) this.noteOverwritten(i);
             } else if (!this.unchanged(`${i}:lo`, hex)) {
                 await this.send(`${i}:lo`, hex, () => dev.trySet(`c4.kp.lo ${hex2(i)} ${hex}`));
                 written++;
@@ -234,11 +270,16 @@ export class LedWriter {
                 let ok = false;
                 for (let i = 1; i <= FADE_STEPS; i++) {
                     if (this.fadeTokens.get(key) !== token || !this.dev.alive) return;
-                    const started = Date.now();
+                    // A status colour took the LED while it was fading: the rest would draw over it.
+                    if (this.leaveCovered(slot, param)) {
+                        this.fading.delete(key);
+                        return;
+                    }
+                    const started = performance.now();
                     const mix = blendHex(start, target, i / FADE_STEPS);
                     ok = await this.dev.trySet(build(mix));
                     if (ok) this.lastSent.set(key, mix);
-                    if (i < FADE_STEPS) await this.dev.sleep(Math.max(0, gap - (Date.now() - started)));
+                    if (i < FADE_STEPS) await this.dev.sleep(Math.max(0, gap - (performance.now() - started)));
                 }
                 if (ok) this.lastSent.set(key, target);
                 else this.lastSent.delete(key); // the last step was lost: the next write of this colour goes out
