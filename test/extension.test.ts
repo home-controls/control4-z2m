@@ -597,6 +597,42 @@ describe("extension end to end", () => {
         await expect(ping).resolves.toBeUndefined();
     });
 
+    it("presses a button when asked, on every topic a real press goes out on, and answers with what it published", async () => {
+        const s = Buffer.from("c4:control4_keypad:KPZ-3B1");
+        h.adapter.ezsp.ezspIncomingMessageHandler(
+            4,
+            aps(PROFILE_NETWORK, 2),
+            pkt(0x1234),
+            Buffer.concat([Buffer.from([0x18, 0x01, 0x0a, 0x07, 0x00, 0x42, s.length]), s]),
+        );
+        await tick(30);
+        const from = h.mqtt.length;
+        const answers = () => h.mqtt.slice(from).filter((m) => m.topic === "@control4/response/press");
+        const ask = (body: Any) => h.bus.onMQTTMessage({topic: "control4/request/press", message: JSON.stringify(body)});
+        await ask({device: KP, button: "button_1", transaction: "t1"});
+        await ask({device: KP, button: "button_9", transaction: "t2"});
+        await ask({device: KP, button: "button_1", gesture: "double", transaction: "t3"});
+        await ask({device: PLUG, button: "button_1", transaction: "t4"});
+        await ask({device: "0x000fff00000000aa", button: "button_1", transaction: "t5"}); // not on this instance: silent
+        await tick(2_000);
+        const published = ["button_1_press", "button_1_release", "button_1_fast_single", "button_1_single"];
+        const byTransaction = Object.fromEntries(answers().map((m) => [JSON.parse(m.payload).transaction, JSON.parse(m.payload)]));
+        expect(Object.keys(byTransaction).sort()).toEqual(["t1", "t2", "t3", "t4"]);
+        expect(byTransaction.t1).toEqual({status: "ok", data: {published}, base: "zigbee2mqtt", transaction: "t1"});
+        expect(byTransaction.t2.error).toMatch(/no button 'button_9'/);
+        expect(byTransaction.t3.error).toMatch(/unknown gesture 'double'/);
+        expect(byTransaction.t4.error).toMatch(/not a Control4 device/);
+        const on = (topic: string) =>
+            h.mqtt
+                .slice(from)
+                .filter((m) => m.topic === topic)
+                .map((m) => JSON.parse(m.payload));
+        for (const topic of ["control4/event", "@control4/event", `@control4/${KP}/event`]) {
+            expect(on(topic).map((e: Any) => [e.action, e.test])).toEqual(published.map((a) => [a, true]));
+        }
+        expect(on(`@control4/${KP}/event`)[0]).toEqual({...on("@control4/event")[0], event_type: "initial_switch_press"});
+    });
+
     it("answers bridge LED requests", async () => {
         await h.bus.onMQTTMessage({topic: "zigbee2mqtt/bridge/request/control4/led_refresh", message: JSON.stringify({transaction: "t1"})});
         await tick(10);

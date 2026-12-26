@@ -28,6 +28,7 @@ import {type C4Device, type Payload, type SetMeta, toBool, toNumber} from "./bas
 import {DmxDevice} from "./dmx";
 import {Gen3Device, paletteNameOf, type SettingRead} from "./gen3";
 import {LedKeys} from "./ledkeys";
+import type {PressTarget} from "./press";
 import {AmbientSensor} from "./sensors";
 
 function storedHex(dev: C4Device, key: string): string {
@@ -82,6 +83,11 @@ export class Keypad extends DmxDevice {
             ids,
             "kp",
         );
+    }
+
+    /** A keypad has no load. */
+    protected override drivesLoad(): boolean {
+        return false;
     }
 
     override start(hotLoad = false): void {
@@ -301,6 +307,22 @@ export class Kc120277 extends Gen3Device {
     /** Button N by the numbering option: pairs (default), slots, or fitted (the Nth fitted button from the top). */
     protected override buttonName(id: number): string {
         return `button_${kcButtonNumber(id, this.layout())}`;
+    }
+
+    /** A keypad has no load; the keypad dimmer's buttons do (kd120.ts). */
+    protected override drivesLoad(_wire: number): boolean {
+        return false;
+    }
+
+    /** The buttons its exposes list: the fitted ones, or every position's while those aren't known. */
+    override pressTargets(): Map<string, PressTarget> {
+        const out = new Map<string, PressTarget>();
+        for (const wire of this.fittedWires() ?? Array.from({length: KC_POSITIONS}, (_, i) => i)) {
+            const name = this.buttonName(wire);
+            // "pairs" gives two positions one name: a button reports the upper one.
+            if (!out.has(name)) out.set(name, {id: wire, drivesLoad: this.drivesLoad(wire)});
+        }
+        return out;
     }
 
     protected override settingReads(): SettingRead[] {
