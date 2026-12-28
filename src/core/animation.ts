@@ -354,6 +354,12 @@ export class Animator {
      * a start does not repaint LEDs the next led_status call puts back.
      */
     private painted = new Set<number>();
+    /**
+     * Buttons an animation with `restore: false` left on its last frame (#110). The status
+     * layer, a status effect included, paints around them until a led_status or another
+     * animation names them again, or a refresh repaints everything.
+     */
+    private held = new Set<number>();
     /** kp / dmx: the colour a status button shows while pressed (else the status colour). */
     private pressed = new Map<number, Rgb>();
     private deferTimer: NodeJS.Timeout | undefined;
@@ -765,7 +771,7 @@ export class Animator {
     /** Status colours of the buttons painted since the start (their idle colour when they have none). */
     private statusFrame(): Frame {
         const f: Frame = new Map();
-        for (const b of this.buttons) if (this.painted.has(b)) f.set(b, this.status.get(b) ?? this.fallback(b));
+        for (const b of this.buttons) if (this.painted.has(b) && !this.held.has(b)) f.set(b, this.status.get(b) ?? this.fallback(b));
         return f;
     }
 
@@ -782,7 +788,10 @@ export class Animator {
     }): Promise<void> {
         const brightness = options.brightness ?? 100;
         const targets = this.resolveButtons(options.buttons);
-        for (const b of targets) this.painted.add(b);
+        for (const b of targets) {
+            this.painted.add(b);
+            this.held.delete(b);
+        }
         // A status from outside: its frames get the self-repaint tries afresh.
         this.healTries = 0;
         if (options.clear) {
@@ -863,6 +872,7 @@ export class Animator {
 
     async refresh(): Promise<void> {
         this.lastSent.clear();
+        this.held.clear();
         this.healTries = 0;
         await this.applyStatus(true);
     }
@@ -914,13 +924,23 @@ export class Animator {
         this.overlay = run;
         this.overlayPriority = spec.priority;
         this.overlayButtons = [...spec.buttons];
-        for (const b of spec.buttons) this.painted.add(b);
+        for (const b of spec.buttons) {
+            this.painted.add(b);
+            this.held.delete(b);
+        }
         if (!wasAnimating) this.host.onNotifying(true);
         void this.loop(spec, run, spec.restore);
         return true;
     }
 
     async stop(restore = true): Promise<void> {
+        const run = this.halt();
+        if (restore) await this.applyStatus(true);
+        else if (run) await this.hold();
+    }
+
+    /** Ends the overlay without painting anything; `dispose` (a device going away) ends the status effect too. */
+    halt(dispose = false): Run | undefined {
         const run = this.overlay;
         this.overlay = undefined;
         this.overlayPriority = -1;
@@ -928,7 +948,17 @@ export class Animator {
             run.cancelled = true;
             this.host.onNotifying(false);
         }
-        if (restore) await this.applyStatus(true);
+        if (dispose) this.cancelStatus();
+        return run;
+    }
+
+    /**
+     * An overlay ended without restoring: its buttons stay on its last frame, and the status
+     * layer (a status effect included) goes on around them (#110).
+     */
+    private async hold(): Promise<void> {
+        for (const b of this.overlayButtons) this.held.add(b);
+        await this.applyStatus();
     }
 
     private async loop(spec: EffectSpec, run: Run, restore: boolean, mergeStatus = false): Promise<void> {
@@ -942,7 +972,7 @@ export class Animator {
                     let out = f;
                     if (mergeStatus) {
                         out = this.statusFrame();
-                        for (const [b, c] of f) out.set(b, c);
+                        for (const [b, c] of f) if (!this.held.has(b)) out.set(b, c);
                     }
                     this.emit(out, false, mergeStatus ? this.pressedOutside(f) : undefined);
                     await sleep(spec.interval);
@@ -958,6 +988,7 @@ export class Animator {
                 this.overlayPriority = -1;
                 this.host.onNotifying(false);
                 if (restore) await this.applyStatus(true);
+                else await this.hold();
             }
         }
     }
@@ -988,7 +1019,7 @@ export class AnimationEngine {
         const a = this.animators.get(ieee);
         if (a) {
             a.cancelHeal();
-            void a.stop(false);
+            a.halt(true);
         }
         this.animators.delete(ieee);
     }
