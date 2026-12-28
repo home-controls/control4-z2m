@@ -106,6 +106,8 @@ export interface RuntimeHost {
 
 /** How often a new device's LED defaults look again while its handoff runs. */
 const LED_DEFAULTS_RETRY = 5_000;
+/** After a new device's LED defaults were not all delivered: when they are written again (#111). Then the next start tries. */
+const LED_DEFAULTS_AGAIN = [60_000, 300_000, 900_000, 1_800_000];
 
 /*
  * Re-joins (#60). A Control4 device whose check-in goes unanswered counts its controller
@@ -378,16 +380,29 @@ export class Runtime {
      */
     private scheduleLedDefaults(dev: C4Device): void {
         if (!dev.ledKeys || this.host.store.get(dev.ieee, LED_DEFAULTS_KEY) !== undefined) return;
+        let tries = 0;
+        let written = 0;
         const apply = async (): Promise<void> => {
             if (this.host.store.get(dev.ieee, LED_DEFAULTS_KEY) !== undefined) return;
             if (this.host.handoffPending?.(dev.ieee)) {
                 dev.after(LED_DEFAULTS_RETRY, apply);
                 return;
             }
-            const n = await dev.ledKeys?.applyDefaults();
+            const result = await dev.ledKeys?.applyDefaults();
             if (!dev.alive) return; // stopped mid-way: try again next start
+            written += result?.set ?? 0;
+            if (result?.missing) {
+                // Not delivered: those colours aren't counted as written, and go out again later.
+                const delay = LED_DEFAULTS_AGAIN[tries++];
+                if (delay !== undefined) dev.after(delay, apply);
+                else
+                    this.log.warning(
+                        `Control4: ${dev.name} is new, but ${result.missing} of its default LED colours were not delivered; they are tried again at the next start`,
+                    );
+                return;
+            }
             this.host.store.set(dev.ieee, LED_DEFAULTS_KEY, LED_DEFAULT_COLOUR);
-            if (n) this.log.info(`Control4: ${dev.name} is new; its ${n} LED colours start as ${LED_DEFAULT_COLOUR}`);
+            if (written) this.log.info(`Control4: ${dev.name} is new; its ${written} LED colours start as ${LED_DEFAULT_COLOUR}`);
         };
         dev.after(20_000 + Math.random() * 10_000, apply);
     }

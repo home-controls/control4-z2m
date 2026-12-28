@@ -141,11 +141,13 @@ export class LedKeys {
     /**
      * Give a newly paired device its default colours: every slot that has no stored colour
      * is written LED_DEFAULT_COLOUR once (each slot/verb once, even under an all-slots key)
-     * and the keys are stored and published. Returns how many keys were set.
+     * and the keys whose every slot it reached are stored and published (#111): one not
+     * delivered stays unset, so the next call writes it again. Returns how many keys were
+     * set, and how many are still unset.
      */
-    async applyDefaults(): Promise<number> {
+    async applyDefaults(): Promise<{set: number; missing: number}> {
         const unset = this.selects.filter((s) => this.dev.setting<string>(s.key) === undefined);
-        if (!unset.length) return 0;
+        if (!unset.length) return {set: 0, missing: 0};
         const written = new Set<string>();
         for (const sel of unset) {
             const todo = sel.slots.filter((slot) => !written.has(`${sel.verb}:${slot}`));
@@ -153,14 +155,16 @@ export class LedKeys {
             await this.writer.apply(todo, sel.verb, LED_DEFAULT_COLOUR);
             for (const slot of todo) written.add(`${sel.verb}:${slot}`);
         }
-        if (!this.dev.alive) return 0;
+        if (!this.dev.alive) return {set: 0, missing: unset.length};
         const out: Payload = {};
         for (const sel of unset) {
+            if (!this.writer.delivered(sel.slots, sel.verb, LED_DEFAULT_COLOUR)) continue;
             this.dev.saveSetting(sel.key, LED_DEFAULT_COLOUR);
             out[sel.key] = LED_DEFAULT_COLOUR;
         }
-        this.dev.publish(out);
-        return unset.length;
+        const set = Object.keys(out).length;
+        if (set) this.dev.publish(out);
+        return {set, missing: unset.length - set};
     }
 
     initialState(): Payload {

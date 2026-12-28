@@ -99,6 +99,29 @@ describe("LED colour defaults for new devices", () => {
         expect(rig.store.get(NEW_KP3, LED_DEFAULTS_KEY)).toBe("off");
     });
 
+    it.each([
+        ["KPZ-3B1", NEW_KP3, "c4.kp.lf 00 000000", "button_1_idle_color"],
+        ["C4-KC120277", NEW_KC, "c4.dmx.led 00 04 000000", "led_1_idle_color"],
+    ])("writes a new %s's defaults again when they weren't delivered, and only then counts them as written (#111)", async (model, ieee, frame, key) => {
+        const lost = () => Object.assign(new Error("no route"), {name: "DeliveryError"});
+        rig.transport.failWith = (f) => (/ (c4\.kp\.l[fvo]|c4\.dmx\.led) /.test(f.data.toString("latin1")) ? lost() : undefined);
+        const from = pair(ieee, model);
+        await tick(200_000);
+        expect(ledCmds(from)).toEqual([]);
+        // Nothing went out: nothing counts as written, saved or published as off.
+        expect(rig.store.get(ieee, LED_DEFAULTS_KEY)).toBeUndefined();
+        expect(rig.store.get(ieee, key)).toBeUndefined();
+        expect(rig.last(ieee)[key] ?? null).toBeNull();
+        rig.transport.failWith = undefined;
+        const sent = rig.cmds().length;
+        await tick(3_600_000);
+        expect(rig.cmds(sent)).toContain(frame);
+        expect(ledCmds(from).length).toBeGreaterThan(0);
+        expect(rig.store.get(ieee, LED_DEFAULTS_KEY)).toBe("off");
+        expect(rig.store.get(ieee, key)).toBe("off");
+        expect(rig.last(ieee)[key]).toBe("off");
+    });
+
     it("keeps a colour the new device was given before the defaults ran", async () => {
         const from = pair(NEW_KP3, "KPZ-3B1");
         const p = rig.runtime.set(NEW_KP3, "button_1_idle_color", "red", {message: {button_1_idle_color: "red"}});

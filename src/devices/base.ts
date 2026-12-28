@@ -241,7 +241,7 @@ export abstract class C4Device implements LinkDevice {
     start(_hotLoad = false): void {}
 
     /** LED colour keys, for devices that have them (keypads, dimmers, LED bars). */
-    get ledKeys(): {applyDefaults(): Promise<number>; readonly writer: {forget(): void}} | undefined {
+    get ledKeys(): {applyDefaults(): Promise<{set: number; missing: number}>; readonly writer: {forget(): void}} | undefined {
         return undefined;
     }
 
