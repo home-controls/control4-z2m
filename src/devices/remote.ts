@@ -273,6 +273,8 @@ export class Remote extends C4Device {
 
     /** `send` now when the remote is awake; otherwise (or when it fails) at its next wake, the latest per `key`. */
     protected async sendOrHold(key: string, send: () => Promise<void>): Promise<void> {
+        // This one is newer than whatever waits for the wake.
+        this.held.delete(key);
         if (this.awake()) {
             try {
                 await send();
@@ -555,19 +557,28 @@ export class Remote extends C4Device {
         return this.listId;
     }
 
-    async showList(title: string, items: string[], selectedIndex: number, opts: {titleIcon?: number; tag?: string} = {}): Promise<void> {
+    async showList(
+        title: string,
+        items: string[],
+        selectedIndex: number,
+        opts: {titleIcon?: number; tag?: string; icons?: (number | undefined)[]; cursor?: number} = {},
+    ): Promise<void> {
         if (!items.length) throw new Error("show_list: items must contain at least one entry");
         const sel = Math.max(0, Math.min(items.length - 1, Math.trunc(selectedIndex) || 0));
         const listId = this.nextListId();
-        this.menu = {listId, title, tag: opts.tag ?? "", items, selectedIndex: sel};
+        // Whole before it goes out: the remote may ask for the labels before the send is confirmed,
+        // and another list may be shown meanwhile.
+        const menu: Menu = {listId, title, tag: opts.tag ?? "", items, selectedIndex: sel, icons: opts.icons, cursor: opts.cursor};
+        this.menu = menu;
         const head = `c4.ln.sl ${hex4(listId)} ${hex4(items.length)} ${hex4(sel)} "${String.fromCharCode((opts.titleIcon ?? this.titleIcon) & 0xff)}`;
         const shown = fitLcd((s) => `0i${SEQ0} ${head}${s}"`, sanitize(title));
-        this.menu.header = `${head}${shown}"`;
+        menu.header = `${head}${shown}"`;
         try {
-            await this.sendText(`0i${hex4(this.nextSeq())} ${this.menu.header}`);
-            if (this.menu?.listId === listId) this.menu.sentAt = this.ctx.now();
+            await this.sendText(`0i${hex4(this.nextSeq())} ${menu.header}`);
+            menu.sentAt = this.ctx.now();
         } catch (error) {
-            this.menu = undefined;
+            // A newer list may be up by now: it stays.
+            if (this.menu === menu) this.menu = undefined;
             if (isDeliveryFailure(error)) {
                 this.log.warning(`Control4 ${this.name}: menu undelivered - the remote is probably asleep; press a key and retry`);
                 return;
@@ -591,16 +602,7 @@ export class Remote extends C4Device {
         const cur = menu.cursor ?? menu.selectedIndex;
         const next = Math.max(0, Math.min(menu.items.length - 1, cur + direction * PAGE_SIZE));
         if (next === cur) return;
-        this.spawn(
-            (async () => {
-                const icons = menu.icons;
-                await this.showList(menu.title, menu.items, next, {tag: menu.tag});
-                if (this.menu) {
-                    this.menu.cursor = next;
-                    if (icons) this.menu.icons = icons;
-                }
-            })(),
-        );
+        this.spawn(this.showList(menu.title, menu.items, next, {tag: menu.tag, icons: menu.icons, cursor: next}));
     }
 
     private menuSelect(listId: number, idx: number): void {
@@ -674,17 +676,24 @@ export class Remote extends C4Device {
         };
         const parts: string[] = [];
         for (let i = 0; i < items.length; i++) {
-            const label = sanitize(items[i]);
+            const text = sanitize(items[i]);
             const glyph = menu.icons?.[offset + i];
             const ic = glyph !== undefined ? String.fromCharCode(glyph) : prefix;
-            let part: string;
-            try {
-                part = format(itemTemplate, {icon: ic, label, index: hex4(offset + i)});
-            } catch {
-                part = format(GI_ITEM_TEMPLATE, {icon: ic, label});
+            const partFor = (label: string) => {
+                try {
+                    return format(itemTemplate, {icon: ic, label, index: hex4(offset + i)});
+                } catch {
+                    return format(GI_ITEM_TEMPLATE, {icon: ic, label});
+                }
+            };
+            const over = (label: string) => render([...parts, partFor(label)]).length + 2 - GI_MAX_FRAME;
+            let label = text;
+            if (over(label) > 0) {
+                if (parts.length) break;
+                // First on its page and too long for a frame of its own: cut to what fits, or the page stays empty.
+                while (label && over(label) > 0) label = label.slice(0, -1);
             }
-            if (parts.length && render([...parts, part]).length + 2 > GI_MAX_FRAME) break;
-            parts.push(part);
+            parts.push(partFor(label));
         }
         try {
             await this.sendText(render(parts), replyEp);
@@ -712,8 +721,8 @@ export class Remote extends C4Device {
                 return {[key]: key === "room_name" ? this.room() : text};
             }
             case "set_room_info": {
-                if (obj.room !== undefined) this.saveSetting("room_name", String(obj.room));
-                if (obj.source !== undefined) this.saveSetting("active_source", String(obj.source));
+                if (obj.room !== undefined) this.saveSetting("room_name", String(obj.room ?? ""));
+                if (obj.source !== undefined) this.saveSetting("active_source", String(obj.source ?? ""));
                 if (!this.holdForWake("LCD rows")) await this.pushRoomInfo();
                 return {room_name: this.room(), active_source: this.source()};
             }
@@ -783,8 +792,11 @@ export class Sr260 extends Remote {
             icons.push(g);
             return label;
         });
-        await this.showList(title, labels, Number(data.selected_index ?? 0), {titleIcon: titleIcon ?? 0x81, tag});
-        if (this.menu && icons.some((g) => g !== undefined)) this.menu.icons = icons;
+        await this.showList(title, labels, Number(data.selected_index ?? 0), {
+            titleIcon: titleIcon ?? 0x81,
+            tag,
+            icons: icons.some((g) => g !== undefined) ? icons : undefined,
+        });
     }
 
     /** A pop-up for `seconds` (0: the default 90 s); the remote takes it down itself. */

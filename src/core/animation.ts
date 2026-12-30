@@ -59,7 +59,9 @@ export function parseColour(value: unknown, fallback: Rgb = [0, 0, 0]): Rgb {
     if (value === undefined || value === null) return fallback;
     if (Array.isArray(value)) {
         if (value.length !== 3) throw new Error(`colour ${JSON.stringify(value)} needs exactly 3 components`);
-        return value.map((c) => Math.max(0, Math.min(255, Math.trunc(Number(c))))) as Rgb;
+        const parts = value.map((c) => (c === null || c === "" ? Number.NaN : Math.trunc(Number(c))));
+        if (parts.some((c) => !Number.isFinite(c))) throw new Error(`colour ${JSON.stringify(value)} needs numbers`);
+        return parts.map((c) => Math.max(0, Math.min(255, c))) as Rgb;
     }
     if (typeof value === "boolean") throw new Error(`colour ${value} is not a colour`);
     if (typeof value === "number") {
@@ -71,8 +73,8 @@ export function parseColour(value: unknown, fallback: Rgb = [0, 0, 0]): Rgb {
         .toLowerCase()
         .replace(/[\s-]+/g, "_");
     if (!text) return fallback;
-    if (text in PALETTE_RGB) return PALETTE_RGB[text];
-    if (text in STATUS_COLOURS) return PALETTE_RGB[STATUS_COLOURS[text]];
+    if (Object.hasOwn(PALETTE_RGB, text)) return PALETTE_RGB[text];
+    if (Object.hasOwn(STATUS_COLOURS, text)) return PALETTE_RGB[STATUS_COLOURS[text]];
     let hex = text.startsWith("#") ? text.slice(1) : text;
     if (/^[0-9a-f]{3}$/.test(hex)) hex = [...hex].map((c) => c + c).join("");
     if (/^[0-9a-f]{6}$/.test(hex)) return hexRgb(hex);
@@ -357,9 +359,9 @@ export class Animator {
     /**
      * Buttons an animation with `restore: false` left on its last frame (#110). The status
      * layer, a status effect included, paints around them until a led_status or another
-     * animation names them again, or a refresh repaints everything.
+     * animation names them again, a press wipes that frame, or a refresh repaints everything.
      */
-    private held = new Set<number>();
+    private frozen = new Set<number>();
     /** kp / dmx: the colour a status button shows while pressed (else the status colour). */
     private pressed = new Map<number, Rgb>();
     private deferTimer: NodeJS.Timeout | undefined;
@@ -372,6 +374,8 @@ export class Animator {
     private lastSent = new Map<number, string>();
     /** dmx: follow-load LEDs switched to programmed mode for a status colour, to give back when it clears. */
     private borrowed = new Set<number>();
+    /** Those of them whose switch to programmed mode was not confirmed. */
+    private unconfirmedBorrows = new Set<number>();
     private dmWant = new Map<number, [string, string] | undefined>();
     private dmShown = new Map<number, [string | undefined, string | undefined]>();
     private dmPainting = false;
@@ -406,6 +410,24 @@ export class Animator {
     /** A status colour / effect or an animation is on the LEDs (else the device shows its own stored colours). */
     get painting(): boolean {
         return this.status.size > 0 || this.statusEffect !== undefined || this.animating;
+    }
+
+    /**
+     * A status colour, a status effect or an animation is on this LED, in the slot its stored
+     * colour would be written to. A stored colour set now would paint over it, and nothing would
+     * paint it back; it shows once the status clears. On a dmx LED in another mode than
+     * push/release the two have slots of their own.
+     */
+    covers(btn: number): boolean {
+        if (this.protocol === "dmx" && this.dmxMode(btn) !== "push_release") return false;
+        return this.status.has(btn) || this.statusEffect?.buttons.includes(btn) === true || (this.animating && this.overlayButtons.includes(btn));
+    }
+
+    /** This LED's stored colour was just written to the slot a status uses: the next status goes out, whatever was sent last. */
+    noteOverwritten(btn: number): void {
+        if (this.protocol === "dmx" && this.dmxMode(btn) !== "push_release") return;
+        this.lastSent.delete(btn);
+        this.dmShown.delete(btn);
     }
 
     state() {
@@ -511,11 +533,12 @@ export class Animator {
         };
         // Only a slot known to follow the load is borrowed: one whose mode isn't known yet
         // (before the settings read) keeps it, and gets the colour as param 05 alone.
-        if (this.dmxMode(btn) === "follow_load" && !this.borrowed.has(btn)) {
+        if (this.dmxMode(btn) === "follow_load" && (!this.borrowed.has(btn) || this.unconfirmedBorrows.has(btn))) {
+            // Not delivered, or only not confirmed: it stays borrowed, so a clear gives it back
+            // whichever it was, and the next paint asks for the mode again.
             const borrowLost = (ok: boolean) => {
                 if (ok || !this.borrowed.has(btn)) return;
-                this.borrowed.delete(btn);
-                this.host.onBorrow?.(btn, false);
+                this.unconfirmedBorrows.add(btn);
                 this.lastSent.delete(btn);
                 if (heal) this.noteLost();
             };
@@ -523,6 +546,7 @@ export class Animator {
                 if (heal) this.noteLost();
                 return;
             }
+            this.unconfirmedBorrows.delete(btn);
             this.borrowed.add(btn);
             this.host.onBorrow?.(btn, true);
         }
@@ -555,10 +579,13 @@ export class Animator {
             if (heal) this.noteLost();
             return;
         }
-        this.engine.tx.submit(this.host, `c4.dmx.led ${hex2(btn)} 05 ${this.host.idleHex(btn)}`);
+        const coloured = this.engine.tx.submit(this.host, `c4.dmx.led ${hex2(btn)} 05 ${this.host.idleHex(btn)}`, lost);
         this.borrowed.delete(btn);
+        this.unconfirmedBorrows.delete(btn);
         this.host.onBorrow?.(btn, false);
         this.lastSent.set(btn, "stored");
+        // Its mode may be back while the status colour still shows: both frames, or it is tried again.
+        if (!coloured) lost(false);
     }
 
     /**
@@ -572,6 +599,7 @@ export class Animator {
 
     /** dmx: the slot's mode was set from outside: it is no longer borrowed, and its next paint goes out. */
     forgetBorrowed(btn: number): void {
+        this.unconfirmedBorrows.delete(btn);
         this.borrowed.delete(btn);
         this.lastSent.delete(btn);
     }
@@ -768,10 +796,18 @@ export class Animator {
         return hexRgb(this.host.idleHex(btn));
     }
 
+    /** A led_status or an animation names these buttons: the status layer paints them from now on, last frame or not. */
+    private takeBack(buttons: number[]): void {
+        for (const b of buttons) {
+            this.painted.add(b);
+            this.frozen.delete(b);
+        }
+    }
+
     /** Status colours of the buttons painted since the start (their idle colour when they have none). */
     private statusFrame(): Frame {
         const f: Frame = new Map();
-        for (const b of this.buttons) if (this.painted.has(b) && !this.held.has(b)) f.set(b, this.status.get(b) ?? this.fallback(b));
+        for (const b of this.buttons) if (this.painted.has(b) && !this.frozen.has(b)) f.set(b, this.status.get(b) ?? this.fallback(b));
         return f;
     }
 
@@ -788,10 +824,7 @@ export class Animator {
     }): Promise<void> {
         const brightness = options.brightness ?? 100;
         const targets = this.resolveButtons(options.buttons);
-        for (const b of targets) {
-            this.painted.add(b);
-            this.held.delete(b);
-        }
+        this.takeBack(targets);
         // A status from outside: its frames get the self-repaint tries afresh.
         this.healTries = 0;
         if (options.clear) {
@@ -810,7 +843,7 @@ export class Animator {
         }
         const effect = options.effect;
         if (effect && effect !== "none" && effect !== "solid") {
-            if (!(effect in EFFECTS)) throw new Error(`unknown effect '${effect}'`);
+            if (!Object.hasOwn(EFFECTS, effect)) throw new Error(`unknown effect '${effect}'`);
             const step = options.interval ?? (EFFECT_DEFAULT_INTERVAL[effect] ?? 600) * 3;
             const colour = options.colour ?? (targets.length ? this.status.get(targets[0]) : undefined) ?? [255, 255, 255];
             this.statusEffect = {
@@ -859,7 +892,7 @@ export class Animator {
             this.emit(this.statusFrame(), force, this.pressed, true);
             const run: Run = {cancelled: false};
             this.statusRun = run;
-            void this.loop(spec, run, false, true);
+            this.runLoop(spec, run, false, true);
             return;
         }
         this.emit(this.statusFrame(), force, this.pressed, true);
@@ -872,7 +905,7 @@ export class Animator {
 
     async refresh(): Promise<void> {
         this.lastSent.clear();
-        this.held.clear();
+        this.frozen.clear();
         this.healTries = 0;
         await this.applyStatus(true);
     }
@@ -889,6 +922,8 @@ export class Animator {
     repaintPressed(btn: number): void {
         if (this.protocol !== "kp" || !this.buttons.includes(btn) || !this.painted.has(btn)) return;
         if (this.animating && this.overlayButtons.includes(btn)) return;
+        // The press wiped the last frame `restore: false` left on it: nothing is left to keep.
+        if (this.frozen.delete(btn)) this.lastSent.delete(btn);
         if (this.statusEffect?.buttons.includes(btn)) return;
         const colour = this.statusFrame().get(btn);
         if (colour === undefined) return;
@@ -899,13 +934,15 @@ export class Animator {
     // -- overlays ---------------------------------------------------------------
 
     async play(input: EffectSpec): Promise<boolean> {
-        if (!(input.effect in EFFECTS)) throw new Error(`unknown effect '${input.effect}'`);
+        if (!Object.hasOwn(EFFECTS, input.effect)) throw new Error(`unknown effect '${input.effect}'`);
         const spec = resolveSpec(input);
         if (!spec.buttons.length) spec.buttons = [...this.buttons];
         if (this.protocol === "dm") spec.interval = Math.max(DM_STEP_PER_LED * Math.max(1, spec.buttons.length), spec.interval);
         if (!spec.buttons.length) return false;
 
         const wasAnimating = this.animating;
+        /** Buttons the preempted overlay drew and this one doesn't: they go back to the status layer. */
+        let left: number[] = [];
         if (this.overlay) {
             if (spec.priority < this.overlayPriority) {
                 this.engine.log.debug(`Control4 LED [${this.host.name}]: ${spec.effect} (priority ${spec.priority}) refused - ${this.overlayPriority} running`);
@@ -913,6 +950,7 @@ export class Animator {
             }
             this.overlay.cancelled = true; // preempted; it must not restore
             this.overlay = undefined;
+            left = this.overlayButtons.filter((b) => !spec.buttons.includes(b));
         } else if (this.engine.activeCount() >= MAX_ACTIVE_ANIMATIONS) {
             this.engine.log.warning(
                 `Control4 LED [${this.host.name}]: refused ${spec.effect} - ${MAX_ACTIVE_ANIMATIONS} devices already animating (protects the coordinator TX path)`,
@@ -924,19 +962,25 @@ export class Animator {
         this.overlay = run;
         this.overlayPriority = spec.priority;
         this.overlayButtons = [...spec.buttons];
-        for (const b of spec.buttons) {
-            this.painted.add(b);
-            this.held.delete(b);
+        this.takeBack(spec.buttons);
+        if (left.length) {
+            const status = this.statusFrame();
+            const back: Frame = new Map();
+            for (const b of left) {
+                const colour = status.get(b);
+                if (colour !== undefined) back.set(b, colour);
+            }
+            if (back.size) this.emit(back, true, this.pressed, true);
         }
         if (!wasAnimating) this.host.onNotifying(true);
-        void this.loop(spec, run, spec.restore);
+        this.runLoop(spec, run, spec.restore);
         return true;
     }
 
     async stop(restore = true): Promise<void> {
         const run = this.halt();
         if (restore) await this.applyStatus(true);
-        else if (run) await this.hold();
+        else if (run) await this.freeze();
     }
 
     /** Ends the overlay without painting anything; `dispose` (a device going away) ends the status effect too. */
@@ -956,14 +1000,21 @@ export class Animator {
      * An overlay ended without restoring: its buttons stay on its last frame, and the status
      * layer (a status effect included) goes on around them (#110).
      */
-    private async hold(): Promise<void> {
-        for (const b of this.overlayButtons) this.held.add(b);
+    private async freeze(): Promise<void> {
+        for (const b of this.overlayButtons) this.frozen.add(b);
         await this.applyStatus();
+    }
+
+    /** Run an effect in the background; what it throws is logged, never left as an unhandled rejection. */
+    private runLoop(spec: EffectSpec, run: Run, restore: boolean, mergeStatus = false): void {
+        this.loop(spec, run, restore, mergeStatus).catch((error) =>
+            this.engine.log.warning(`Control4 LED [${this.host.name}]: ${spec.effect} stopped: ${error}`),
+        );
     }
 
     private async loop(spec: EffectSpec, run: Run, restore: boolean, mergeStatus = false): Promise<void> {
         const generator = EFFECTS[spec.effect];
-        const deadline = spec.duration === undefined ? undefined : Date.now() + spec.duration;
+        const deadline = spec.duration === undefined ? undefined : performance.now() + spec.duration;
         let cycles = 0;
         try {
             outer: for (;;) {
@@ -972,12 +1023,12 @@ export class Animator {
                     let out = f;
                     if (mergeStatus) {
                         out = this.statusFrame();
-                        for (const [b, c] of f) if (!this.held.has(b)) out.set(b, c);
+                        for (const [b, c] of f) if (!this.frozen.has(b)) out.set(b, c);
                     }
                     this.emit(out, false, mergeStatus ? this.pressedOutside(f) : undefined);
                     await sleep(spec.interval);
                     if (run.cancelled) break outer;
-                    if (deadline !== undefined && Date.now() >= deadline) break outer;
+                    if (deadline !== undefined && performance.now() >= deadline) break outer;
                 }
                 cycles++;
                 if (spec.count && cycles >= spec.count) break;
@@ -988,7 +1039,7 @@ export class Animator {
                 this.overlayPriority = -1;
                 this.host.onNotifying(false);
                 if (restore) await this.applyStatus(true);
-                else await this.hold();
+                else await this.freeze();
             }
         }
     }
@@ -1055,7 +1106,7 @@ function num(v: unknown, min: number, max: number, fallback: number): number {
 
 export async function ledEffect(animator: Animator, data: Obj): Promise<boolean> {
     const effect = String(data.effect ?? "blink");
-    if (!(effect in EFFECTS)) throw new Error(`unknown effect '${effect}' (one of ${Object.keys(EFFECTS).join(", ")})`);
+    if (!Object.hasOwn(EFFECTS, effect)) throw new Error(`unknown effect '${effect}' (one of ${Object.keys(EFFECTS).join(", ")})`);
     let interval: number | undefined = data.interval !== undefined ? num(data.interval, 0.05, 10, 0.4) * 1000 : undefined;
     if (interval === undefined && data.speed !== undefined) interval = num(data.speed, 50, 10000, 400);
     if (interval === undefined) interval = EFFECT_DEFAULT_INTERVAL[effect] ?? 400;
@@ -1090,11 +1141,11 @@ export async function ledStatus(animator: Animator, data: Obj): Promise<void> {
     if (raw !== undefined) colour = parseColour(raw);
     else if (data.state !== undefined) {
         const st = String(data.state);
-        if (!(st in STATUS_COLOURS)) throw new Error(`unknown state '${st}' (one of ${Object.keys(STATUS_COLOURS).join(", ")})`);
+        if (!Object.hasOwn(STATUS_COLOURS, st)) throw new Error(`unknown state '${st}' (one of ${Object.keys(STATUS_COLOURS).join(", ")})`);
         colour = parseColour(STATUS_COLOURS[st]);
     }
     const effect = data.effect === undefined ? undefined : String(data.effect);
-    if (effect !== undefined && effect !== "none" && !(effect in EFFECTS)) throw new Error(`unknown effect '${effect}'`);
+    if (effect !== undefined && effect !== "none" && !Object.hasOwn(EFFECTS, effect)) throw new Error(`unknown effect '${effect}'`);
     const pressedRaw = data.pressed_color ?? data.pressed_colour;
     const pressed = pressedRaw === undefined || pressedRaw === null || pressedRaw === "" ? undefined : parseColour(pressedRaw);
     const clear = Boolean(data.clear);

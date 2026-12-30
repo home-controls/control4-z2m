@@ -36,7 +36,9 @@ describe("C4-APD120", () => {
     it("turns a stale off on from a quiet power poll that finds current, but not while a fade of ours runs", async () => {
         const poll = async () => {
             const from = rig.texts().length;
-            await rig.runtime.getValue(APD, "power");
+            const asked = rig.runtime.getValue(APD, "power");
+            await tick(100); // it waits its turn when a background poll has just gone out
+            await asked;
             const get = rig.texts(from).find((x) => x.endsWith("c4.dmx.pwr")) as string;
             rig.ascii(APD, `0r${get.slice(2, 6)} 000 c4.dmx.pwr 007e 0177 002e 002f 03c2 00b9 0000`);
             return rig.last(APD).state;

@@ -140,7 +140,8 @@ class Confirmations {
     wait(tag: number, nwk: number, profile: number): Promise<void> {
         return new Promise<void>((resolve, reject) => {
             const timer = setTimeout(() => {
-                this.pending.delete(tag);
+                // The 7-bit tag may be a newer send's by now: that one keeps waiting.
+                if (this.pending.get(tag)?.timer === timer) this.pending.delete(tag);
                 reject(new DeliveryError("no delivery confirmation", "unconfirmed"));
             }, SENT_TIMEOUT_MS);
             timer.unref?.();
