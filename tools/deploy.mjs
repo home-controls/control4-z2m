@@ -181,7 +181,13 @@ export async function pushInstance(io, target, dist, t = TIMEOUTS) {
     const stamp = Date.now().toString(36);
     const request = async (topic, response, payload, transaction, ms) => {
         const since = io.mark();
-        await io.publish(topic, payload);
+        try {
+            await io.publish(topic, payload);
+        } catch (error) {
+            // Home Assistant refused it or didn't answer; Zigbee2MQTT may have got it all the same.
+            // An error reply, so a save is rolled back and a republish is noted, instead of the run ending here.
+            return {reply: {status: "error", error: `not sent: ${error?.message ?? error}`}, since};
+        }
         const reply = await io.wait(response, since, ms, (p) => (p?.transaction === transaction ? p : undefined));
         return {reply, since};
     };
@@ -229,7 +235,8 @@ export async function pushInstance(io, target, dist, t = TIMEOUTS) {
 
 /**
  * Re-save the code the instance had published for each file the push saved,
- * in the push's order, and prove it. An instance that published a status
+ * in the push's order, and prove it. A re-save that fails doesn't keep the
+ * other file from getting its code back. An instance that published a status
  * before the push must report the kept build again. One that published none
  * (a build from before the instance status) can only be checked by the save
  * answers and by its retained file lists carrying the kept code.
@@ -238,12 +245,14 @@ async function rollBack(save, answer, io, target, saved, t) {
     const {base, kept} = target;
     const build = rollbackBuild(kept);
     let since;
+    const failures = [];
     for (const kind of SAVE_ORDER.filter((k) => saved.includes(k))) {
         const r = await save(kind, kept[kind]);
         since ??= r.since;
         const failure = answer(kind, r.reply);
-        if (failure) return {now: null, result: `rollback NOT proven (${failure}): check ${base} by hand`};
+        if (failure) failures.push(failure);
     }
+    if (failures.length) return {now: null, result: `rollback NOT proven (${failures.join("; ")}): check ${base} by hand`};
     if (target.statusBefore) {
         const verdict = await io.wait(`control4/status/${base}`, since, t.rollback, (s) => judge(s, build, target.problemsBefore));
         if (verdict === true) return {now: build, result: `rolled back to ${build}`};

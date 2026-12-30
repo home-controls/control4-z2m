@@ -10,7 +10,7 @@
 
 import {Z2IO_CONTACTS_HW, Z2IO_DEFAULT_MODE, Z2IO_MODES} from "../core/constants";
 import {hex4, type ParsedFrame, parseHex, printable} from "../core/protocol";
-import {C4Device, type Payload, type SetMeta, toBool, toNumber} from "./base";
+import {C4Device, type Payload, type SetMeta, toBool, toNumber, toOnOff} from "./base";
 
 export const Z2IO_EP = 197;
 const TEMP_NO_PROBE = 0x5b13; // 233.15 K = -40 C: no probe connected
@@ -72,7 +72,8 @@ export class Z2io extends C4Device {
         try {
             await this.sendText([`0${kind}${seq}`, prop, ...args].join(" "));
         } catch (error) {
-            this.pending.delete(seq);
+            // Only the acknowledgement was lost when the reply is already in: the module did it.
+            if (!this.pending.delete(seq)) return reply;
             this.log.warning(`Control4 ${this.name}: ${prop} failed: ${error}`);
             return undefined;
         }
@@ -222,27 +223,37 @@ export class Z2io extends C4Device {
         return ch;
     }
 
-    private async relay(ch: number, on: boolean): Promise<boolean> {
+    /** Whether the module did it; undefined when it didn't answer, so it may have. */
+    private async relay(ch: number, on: boolean): Promise<boolean | undefined> {
         const r = await this.request("s", on ? "c4.z2x.rlc" : "c4.z2x.rlo", [String(ch)]);
-        return r?.status === "000";
+        return r && r.status === "000";
+    }
+
+    /** End a pulse, trying twice: a contact left closed holds what it drives (a garage door's button). */
+    private async release(ch: number): Promise<boolean> {
+        return (await this.relay(ch, false)) === true || (await this.relay(ch, false)) === true;
     }
 
     override async setValue(key: string, value: unknown, meta: SetMeta): Promise<Payload | undefined> {
         if (/^relay_[12]$/.test(key)) {
             const ch = this.relayChannel(key);
-            let s = String(value).toUpperCase();
-            if (s === "TOGGLE") s = this.relays[ch - 1] ? "OFF" : "ON";
-            if (!(await this.relay(ch, s === "ON"))) throw new Error(`relay ${ch} did not acknowledge`);
-            return {[key]: s === "ON" ? "ON" : "OFF"};
+            // By the published state: after a hot-load, `relays` is empty until the module next reports.
+            const on = toOnOff(value, () => String(this.state()[key] ?? "OFF").toUpperCase() === "ON");
+            if (!(await this.relay(ch, on))) throw new Error(`relay ${ch} did not acknowledge`);
+            return {[key]: on ? "ON" : "OFF"};
         }
         if (/^relay_[12]_pulse$/.test(key)) {
             const ch = this.relayChannel(key);
             const custom = value && typeof value === "object" ? (value as {pulse_ms?: unknown}).pulse_ms : undefined;
             const ms = Math.round(toNumber(custom ?? this.setting<number>("pulse_duration", DEFAULT_PULSE_MS), 100, 5000));
-            if (!(await this.relay(ch, true))) throw new Error(`relay ${ch} did not energise`);
-            await this.sleep(ms);
-            if (!(await this.relay(ch, false))) {
-                this.log.warning(`Control4 ${this.name}: relay ${ch} energised but release failed - it may still be on!`);
+            const energised = await this.relay(ch, true);
+            if (energised === false) throw new Error(`relay ${ch} did not energise`);
+            if (energised) await this.sleep(ms);
+            // No answer: it may have closed all the same, so it is released before that is reported.
+            const released = await this.release(ch);
+            if (energised === undefined && released) throw new Error(`relay ${ch} did not confirm that it energised; it was released`);
+            if (!released) {
+                this.log.warning(`Control4 ${this.name}: relay ${ch} was energised but its release was not confirmed - it may still be on!`);
                 throw new Error(`relay ${ch} did not release`);
             }
             return undefined;

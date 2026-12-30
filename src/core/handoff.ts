@@ -94,6 +94,8 @@ export class Handoff {
     private joins = new Map<string, Join>();
     /** Devices this instance is letting go of, as an old instance. */
     private leaving = new Set<string>();
+    /** Devices that are here: with a record at the start, or joined since. */
+    private held = new Set<string>();
     private stopped = false;
 
     constructor(
@@ -108,6 +110,7 @@ export class Handoff {
     /** At start: every device Zigbee2MQTT has now has been had here; keep its name and options. */
     seed(ieees: string[]): void {
         for (const ieee of ieees) {
+            this.held.add(ieee.toLowerCase());
             this.touch(ieee, this.host.lastSeen(ieee) ?? 0);
             this.keepProfile(ieee);
         }
@@ -130,9 +133,15 @@ export class Handoff {
         if (profile) this.store.setProfile(ieee, profile);
     }
 
-    /** The device left, or was removed from, this instance: it was had until now. */
-    left(ieee: string): void {
-        if (!this.leaving.has(ieee.toLowerCase())) this.touch(ieee, this.host.now());
+    /**
+     * The device left, or was removed from, this instance: it was had until now. Not one that
+     * left before a join here was complete (a pairing tried again): it was never had, and
+     * counting it would make this instance's nothing newer than the settings another one holds.
+     */
+    left(raw: string): void {
+        const ieee = raw.toLowerCase();
+        if (!this.held.delete(ieee)) return;
+        if (!this.leaving.has(ieee)) this.touch(ieee, this.host.now());
     }
 
     /** A successful join interview: ask whoever last had the device for what it knew. */
@@ -140,15 +149,19 @@ export class Handoff {
         const ieee = raw.toLowerCase();
         const old = this.joins.get(ieee);
         if (old) clearTimeout(old.timer);
+        // Joined again before the first join's offers were settled: what was had and held is
+        // still what it was before that one, not the join itself.
+        const unsettled = old && !old.winner && old.waiting.size === 0 ? old : undefined;
         const join: Join = {
             id: `${this.host.base()}:${this.host.now()}`,
-            prior: this.store.had(ieee),
-            before: {model: this.store.model(ieee), settings: this.store.all(ieee)},
+            prior: unsettled ? unsettled.prior : this.store.had(ieee),
+            before: unsettled?.before ?? {model: this.store.model(ieee), settings: this.store.all(ieee)},
             offers: [],
             waiting: new Set(),
             evicted: false,
             acks: 0,
         };
+        this.held.add(ieee);
         this.touch(ieee, this.host.now());
         this.keepProfile(ieee);
         this.joins.set(ieee, join);
@@ -224,10 +237,12 @@ export class Handoff {
         } catch (error) {
             this.host.log.warning(`Control4: could not remove ${ieee}, which joined ${to}: ${(error as Error).message}`);
         } finally {
-            this.store.forget(ieee);
             this.leaving.delete(ieee);
         }
+        // Stopped meanwhile (a hot-load): this store is no longer the one in use, and saving it
+        // would undo what the new extension has saved since.
         if (this.stopped) return;
+        this.store.forget(ieee);
         this.host.log.info(`Control4: ${ieee} joined ${to}; its saved settings here are dropped${evicted ? " and its record removed" : ""}`);
         this.host.send(ieee, "done", {from: this.host.base(), to, id, evicted});
     }
