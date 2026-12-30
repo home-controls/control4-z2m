@@ -69,6 +69,11 @@ describe("release check", () => {
         expect(nextVersion("0.4.1", "rc", "minor")).toBe("0.5.0-rc.1");
         expect(nextVersion("0.4.1", "rc", "major")).toBe("1.0.0-rc.1");
         expect(nextVersion("0.4.2-rc.1", "rc")).toBe("0.4.2-rc.2");
+        // A feature that merges after a patch candidate raises it; one already for that level counts on.
+        expect(nextVersion("0.4.2-rc.1", "rc", "minor")).toBe("0.5.0-rc.1");
+        expect(nextVersion("0.5.0-rc.1", "rc", "minor")).toBe("0.5.0-rc.2");
+        expect(nextVersion("0.5.0-rc.1", "rc", "major")).toBe("1.0.0-rc.1");
+        expect(nextVersion("1.0.0-rc.1", "rc", "major")).toBe("1.0.0-rc.2");
         expect(nextVersion("0.4.2-rc.1", "final")).toBe("0.4.2");
         expect(() => nextVersion("0.4.1", "final")).toThrow(/no release candidate to promote/);
     });

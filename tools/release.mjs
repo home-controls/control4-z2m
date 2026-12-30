@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Cuts a release pull request (docs/adr/0008-source-only-pull-requests.md):
 //
-//   npm run release -- rc [patch|minor|major]   the next release candidate (0.4.1 -> 0.4.2-rc.1, rc.1 -> rc.2)
+//   npm run release -- rc [patch|minor|major]   the next release candidate (0.4.1 -> 0.4.2-rc.1, rc.1 -> rc.2;
+//                                               0.4.2-rc.1 -> 0.5.0-rc.1 with minor)
 //   npm run release -- final                    promote the candidate on main (0.4.2-rc.2 -> 0.4.2)
 //
 // From origin/main, on a new branch release/<version>: raises package.json's version (and

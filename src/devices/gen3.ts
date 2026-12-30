@@ -328,6 +328,11 @@ export abstract class Gen3Device extends DmxDevice {
         return () => this.readHealth();
     }
 
+    /** These models send no announce after a restart, so nothing else asks why. */
+    override noteRestarted(): void {
+        this.ctx.link.queueStateRead(this.ieee, () => this.readHealth());
+    }
+
     /** Why it last restarted, its fault status, and its TX power put back if it lost it. */
     private async readHealth(): Promise<StateReadResult> {
         if (this.stopped) return "skipped";

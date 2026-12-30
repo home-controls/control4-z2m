@@ -398,6 +398,41 @@ describe("runtime: re-joins", () => {
         expect(reboots()).toBe(1);
     });
 
+    // #87: a healthy device can announce itself twice within a minute (a breaker, a pairing nearby).
+    it("counts announces close together as one re-join", async () => {
+        addDim();
+        answersPings(DIM);
+        const reboots = () => rig.texts().filter((t) => /^0i[0-9a-f]{4} c4\.dm\.rb$/.test(t)).length;
+        rig.start(true);
+        for (let i = 0; i < 5; i++) {
+            rig.runtime.rejoined(DIM);
+            await tick(50_000);
+        }
+        await tick(60 * 60_000);
+        expect(reboots()).toBe(0);
+        rig.runtime.rejoined(DIM); // the second re-join
+        await tick(60 * 60_000);
+        expect(reboots()).toBe(0);
+        // The third, announced twice: the repeat puts the reboot off, it doesn't cancel it.
+        rig.runtime.rejoined(DIM);
+        await tick(20_000);
+        rig.runtime.rejoined(DIM);
+        await tick(65_000);
+        expect(reboots()).toBe(1);
+    });
+
+    it("still reboots a dimmer that re-joins every few minutes", async () => {
+        addDim();
+        answersPings(DIM);
+        const reboots = () => rig.texts().filter((t) => /^0i[0-9a-f]{4} c4\.dm\.rb$/.test(t)).length;
+        rig.start(true);
+        for (let i = 0; i < 5; i++) {
+            rig.runtime.rejoined(DIM);
+            await tick(5 * 60_000);
+        }
+        expect(reboots()).toBe(1);
+    });
+
     it("starts the re-join count again after a reboot from the Reboot button", async () => {
         addDim();
         answersPings(DIM);
