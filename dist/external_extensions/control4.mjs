@@ -1,4 +1,4 @@
-// control4-z2m 0.6.0 - Zigbee2MQTT external extension
+// control4-z2m 0.7.0-rc.1 - Zigbee2MQTT external extension
 // Generated from src/ by tools/build.mjs - edit the TypeScript, not this file.
 
 
@@ -16,7 +16,7 @@ var C4_CLUSTER = 1;
 var C4_IEEE_PREFIX = "0x000fff";
 var MANUFACTURER = "Control4";
 var GENERIC_MODEL = "C4-Zigbee";
-var CONTRACT = 1;
+var CONTRACT = 2;
 var ATTR_LEVEL = 0;
 var ATTR_FIRMWARE = 4;
 var ATTR_MODEL = 7;
@@ -740,13 +740,32 @@ var LedWriter = class {
       if (this.fadeTokens.get(key) === token) this.queued.delete(key);
     }
   }
+  /** A status colour or an animation has the LED: see Animator.covers. */
+  covered(slot) {
+    return this.dev.ctx.anim.get(this.dev.ieee)?.covers(slot) === true;
+  }
+  /**
+   * True when the LED is covered: this colour is not written over the status, whose clear
+   * paints the stored one. What the slot shows is then no longer ours to know.
+   */
+  leaveCovered(slot, param) {
+    if (!this.covered(slot)) return false;
+    const key = `${slot}:${param}`;
+    this.bump(key);
+    this.queued.delete(key);
+    this.lastSent.delete(key);
+    return true;
+  }
+  noteOverwritten(slot) {
+    this.dev.ctx.anim.get(this.dev.ieee)?.noteOverwritten(slot);
+  }
   /** Scaled hex for a palette entry at the current LED brightness. */
   scaled(colour) {
     return scaleHex(paletteHex(colour), this.brightness());
   }
   /**
-   * Write a colour to slots. A slot already showing it is skipped. Returns how
-   * many slots were written (or started fading).
+   * Write a colour to slots. A slot already showing it is skipped, and so is one a status
+   * colour is on (leaveCovered). Returns how many slots were written (or started fading).
    */
   async apply(slots, verb, colour) {
     const hex = this.scaled(colour);
@@ -758,6 +777,7 @@ var LedWriter = class {
       const param = idle ? "04" : "03";
       let written2 = 0;
       for (const i of slots) {
+        if (idle && this.leaveCovered(i, param)) continue;
         const build = (c) => `c4.dmx.led ${hex2(i)} ${param} ${c}`;
         const wrote = await this.crossfade(
           i,
@@ -769,17 +789,20 @@ var LedWriter = class {
             dev,
             `dmx led ${hex2(i)} ${param}`,
             `c4.dmx.led ${hex2(i)} ${param}`,
-            (values) => values[values.length - 1].toLowerCase() === hex,
+            // A status colour set since has the slot: what it holds is not a lost write.
+            (values) => this.covered(i) || values[values.length - 1].toLowerCase() === hex,
             () => dev.trySet(build(hex))
           )
         );
         if (wrote) written2++;
+        if (wrote && idle) this.noteOverwritten(i);
       }
       return written2;
     }
     if (this.protocol === "dm") {
       const b = slots[0] ?? 0;
       const suffix = idle ? "f" : "o";
+      if (this.leaveCovered(b, suffix)) return 0;
       if (this.unchanged(`${b}:${suffix}`, hex)) return 0;
       const write = async () => {
         const ok = await dev.trySet(`c4.dm.l${b}${suffix} ${hex}`);
@@ -788,8 +811,16 @@ var LedWriter = class {
         return ok;
       };
       await this.send(`${b}:${suffix}`, hex, write);
+      this.noteOverwritten(b);
       const field = 4 + 2 * b + (suffix === "o" ? 0 : 1);
-      void link.scheduleVerify(dev, `dm led ${b}${suffix}`, "c4.dm.is", (values) => values[field].toLowerCase() === hex, write, DM_LED_THROTTLE);
+      void link.scheduleVerify(
+        dev,
+        `dm led ${b}${suffix}`,
+        "c4.dm.is",
+        (values) => this.covered(b) || values[field].toLowerCase() === hex,
+        write,
+        DM_LED_THROTTLE
+      );
       return 1;
     }
     let written = 0;
@@ -797,8 +828,9 @@ var LedWriter = class {
       if (idle) {
         const store = !this.unchanged(`${i}:lf`, hex);
         if (store) await this.send(`${i}:lf`, hex, () => dev.trySet(`c4.kp.lf ${hex2(i)} ${hex}`));
-        const shown = await this.crossfade(i, "lv", (c) => `c4.kp.lv ${hex2(i)} ${c}`, hex, fade);
+        const shown = !this.leaveCovered(i, "lv") && await this.crossfade(i, "lv", (c) => `c4.kp.lv ${hex2(i)} ${c}`, hex, fade);
         if (store || shown) written++;
+        if (shown) this.noteOverwritten(i);
       } else if (!this.unchanged(`${i}:lo`, hex)) {
         await this.send(`${i}:lo`, hex, () => dev.trySet(`c4.kp.lo ${hex2(i)} ${hex}`));
         written++;
@@ -825,11 +857,15 @@ var LedWriter = class {
         let ok = false;
         for (let i = 1; i <= FADE_STEPS; i++) {
           if (this.fadeTokens.get(key) !== token || !this.dev.alive) return;
-          const started = Date.now();
+          if (this.leaveCovered(slot, param)) {
+            this.fading.delete(key);
+            return;
+          }
+          const started = performance.now();
           const mix = blendHex(start, target, i / FADE_STEPS);
           ok = await this.dev.trySet(build(mix));
           if (ok) this.lastSent.set(key, mix);
-          if (i < FADE_STEPS) await this.dev.sleep(Math.max(0, gap - (Date.now() - started)));
+          if (i < FADE_STEPS) await this.dev.sleep(Math.max(0, gap - (performance.now() - started)));
         }
         if (ok) this.lastSent.set(key, target);
         else this.lastSent.delete(key);
@@ -912,7 +948,9 @@ function parseColour(value, fallback = [0, 0, 0]) {
   if (value === void 0 || value === null) return fallback;
   if (Array.isArray(value)) {
     if (value.length !== 3) throw new Error(`colour ${JSON.stringify(value)} needs exactly 3 components`);
-    return value.map((c) => Math.max(0, Math.min(255, Math.trunc(Number(c)))));
+    const parts = value.map((c) => c === null || c === "" ? Number.NaN : Math.trunc(Number(c)));
+    if (parts.some((c) => !Number.isFinite(c))) throw new Error(`colour ${JSON.stringify(value)} needs numbers`);
+    return parts.map((c) => Math.max(0, Math.min(255, c)));
   }
   if (typeof value === "boolean") throw new Error(`colour ${value} is not a colour`);
   if (typeof value === "number") {
@@ -921,8 +959,8 @@ function parseColour(value, fallback = [0, 0, 0]) {
   }
   const text = String(value).trim().toLowerCase().replace(/[\s-]+/g, "_");
   if (!text) return fallback;
-  if (text in PALETTE_RGB) return PALETTE_RGB[text];
-  if (text in STATUS_COLOURS) return PALETTE_RGB[STATUS_COLOURS[text]];
+  if (Object.hasOwn(PALETTE_RGB, text)) return PALETTE_RGB[text];
+  if (Object.hasOwn(STATUS_COLOURS, text)) return PALETTE_RGB[STATUS_COLOURS[text]];
   let hex = text.startsWith("#") ? text.slice(1) : text;
   if (/^[0-9a-f]{3}$/.test(hex)) hex = [...hex].map((c) => c + c).join("");
   if (/^[0-9a-f]{6}$/.test(hex)) return hexRgb(hex);
@@ -1134,6 +1172,8 @@ var Animator = class {
   lastSent = /* @__PURE__ */ new Map();
   /** dmx: follow-load LEDs switched to programmed mode for a status colour, to give back when it clears. */
   borrowed = /* @__PURE__ */ new Set();
+  /** Those of them whose switch to programmed mode was not confirmed. */
+  unconfirmedBorrows = /* @__PURE__ */ new Set();
   dmWant = /* @__PURE__ */ new Map();
   dmShown = /* @__PURE__ */ new Map();
   dmPainting = false;
@@ -1159,6 +1199,22 @@ var Animator = class {
   /** A status colour / effect or an animation is on the LEDs (else the device shows its own stored colours). */
   get painting() {
     return this.status.size > 0 || this.statusEffect !== void 0 || this.animating;
+  }
+  /**
+   * A status colour, a status effect or an animation is on this LED, in the slot its stored
+   * colour would be written to. A stored colour set now would paint over it, and nothing would
+   * paint it back; it shows once the status clears. On a dmx LED in another mode than
+   * push/release the two have slots of their own.
+   */
+  covers(btn) {
+    if (this.protocol === "dmx" && this.dmxMode(btn) !== "push_release") return false;
+    return this.status.has(btn) || this.statusEffect?.buttons.includes(btn) === true || this.animating && this.overlayButtons.includes(btn);
+  }
+  /** This LED's stored colour was just written to the slot a status uses: the next status goes out, whatever was sent last. */
+  noteOverwritten(btn) {
+    if (this.protocol === "dmx" && this.dmxMode(btn) !== "push_release") return;
+    this.lastSent.delete(btn);
+    this.dmShown.delete(btn);
   }
   state() {
     return {
@@ -1251,11 +1307,10 @@ var Animator = class {
       this.lastSent.delete(btn);
       if (heal) this.noteLost();
     };
-    if (this.dmxMode(btn) === "follow_load" && !this.borrowed.has(btn)) {
+    if (this.dmxMode(btn) === "follow_load" && (!this.borrowed.has(btn) || this.unconfirmedBorrows.has(btn))) {
       const borrowLost = (ok) => {
         if (ok || !this.borrowed.has(btn)) return;
-        this.borrowed.delete(btn);
-        this.host.onBorrow?.(btn, false);
+        this.unconfirmedBorrows.add(btn);
         this.lastSent.delete(btn);
         if (heal) this.noteLost();
       };
@@ -1263,6 +1318,7 @@ var Animator = class {
         if (heal) this.noteLost();
         return;
       }
+      this.unconfirmedBorrows.delete(btn);
       this.borrowed.add(btn);
       this.host.onBorrow?.(btn, true);
     }
@@ -1292,10 +1348,12 @@ var Animator = class {
       if (heal) this.noteLost();
       return;
     }
-    this.engine.tx.submit(this.host, `c4.dmx.led ${hex2(btn)} 05 ${this.host.idleHex(btn)}`);
+    const coloured = this.engine.tx.submit(this.host, `c4.dmx.led ${hex2(btn)} 05 ${this.host.idleHex(btn)}`, lost);
     this.borrowed.delete(btn);
+    this.unconfirmedBorrows.delete(btn);
     this.host.onBorrow?.(btn, false);
     this.lastSent.set(btn, "stored");
+    if (!coloured) lost(false);
   }
   /**
    * dmx: slots a status colour had borrowed before a restart (saved by the host). They
@@ -1307,6 +1365,7 @@ var Animator = class {
   }
   /** dmx: the slot's mode was set from outside: it is no longer borrowed, and its next paint goes out. */
   forgetBorrowed(btn) {
+    this.unconfirmedBorrows.delete(btn);
     this.borrowed.delete(btn);
     this.lastSent.delete(btn);
   }
@@ -1507,7 +1566,7 @@ var Animator = class {
     }
     const effect = options.effect;
     if (effect && effect !== "none" && effect !== "solid") {
-      if (!(effect in EFFECTS)) throw new Error(`unknown effect '${effect}'`);
+      if (!Object.hasOwn(EFFECTS, effect)) throw new Error(`unknown effect '${effect}'`);
       const step = options.interval ?? (EFFECT_DEFAULT_INTERVAL[effect] ?? 600) * 3;
       const colour = options.colour ?? (targets.length ? this.status.get(targets[0]) : void 0) ?? [255, 255, 255];
       this.statusEffect = {
@@ -1554,7 +1613,7 @@ var Animator = class {
       this.emit(this.statusFrame(), force, this.pressed, true);
       const run = { cancelled: false };
       this.statusRun = run;
-      void this.loop(spec, run, false, true);
+      this.runLoop(spec, run, false, true);
       return;
     }
     this.emit(this.statusFrame(), force, this.pressed, true);
@@ -1588,12 +1647,13 @@ var Animator = class {
   }
   // -- overlays ---------------------------------------------------------------
   async play(input) {
-    if (!(input.effect in EFFECTS)) throw new Error(`unknown effect '${input.effect}'`);
+    if (!Object.hasOwn(EFFECTS, input.effect)) throw new Error(`unknown effect '${input.effect}'`);
     const spec = resolveSpec(input);
     if (!spec.buttons.length) spec.buttons = [...this.buttons];
     if (this.protocol === "dm") spec.interval = Math.max(DM_STEP_PER_LED * Math.max(1, spec.buttons.length), spec.interval);
     if (!spec.buttons.length) return false;
     const wasAnimating = this.animating;
+    let left = [];
     if (this.overlay) {
       if (spec.priority < this.overlayPriority) {
         this.engine.log.debug(`Control4 LED [${this.host.name}]: ${spec.effect} (priority ${spec.priority}) refused - ${this.overlayPriority} running`);
@@ -1601,6 +1661,7 @@ var Animator = class {
       }
       this.overlay.cancelled = true;
       this.overlay = void 0;
+      left = this.overlayButtons.filter((b) => !spec.buttons.includes(b));
     } else if (this.engine.activeCount() >= MAX_ACTIVE_ANIMATIONS) {
       this.engine.log.warning(
         `Control4 LED [${this.host.name}]: refused ${spec.effect} - ${MAX_ACTIVE_ANIMATIONS} devices already animating (protects the coordinator TX path)`
@@ -1613,8 +1674,17 @@ var Animator = class {
     this.overlayPriority = spec.priority;
     this.overlayButtons = [...spec.buttons];
     for (const b of spec.buttons) this.painted.add(b);
+    if (left.length) {
+      const status = this.statusFrame();
+      const back = /* @__PURE__ */ new Map();
+      for (const b of left) {
+        const colour = status.get(b);
+        if (colour !== void 0) back.set(b, colour);
+      }
+      if (back.size) this.emit(back, true, this.pressed, true);
+    }
     if (!wasAnimating) this.host.onNotifying(true);
-    void this.loop(spec, run, spec.restore);
+    this.runLoop(spec, run, spec.restore);
     return true;
   }
   async stop(restore = true) {
@@ -1627,9 +1697,15 @@ var Animator = class {
     }
     if (restore) await this.applyStatus(true);
   }
+  /** Run an effect in the background; what it throws is logged, never left as an unhandled rejection. */
+  runLoop(spec, run, restore, mergeStatus = false) {
+    this.loop(spec, run, restore, mergeStatus).catch(
+      (error) => this.engine.log.warning(`Control4 LED [${this.host.name}]: ${spec.effect} stopped: ${error}`)
+    );
+  }
   async loop(spec, run, restore, mergeStatus = false) {
     const generator = EFFECTS[spec.effect];
-    const deadline = spec.duration === void 0 ? void 0 : Date.now() + spec.duration;
+    const deadline = spec.duration === void 0 ? void 0 : performance.now() + spec.duration;
     let cycles = 0;
     try {
       outer: for (; ; ) {
@@ -1643,7 +1719,7 @@ var Animator = class {
           this.emit(out, false, mergeStatus ? this.pressedOutside(f) : void 0);
           await sleep(spec.interval);
           if (run.cancelled) break outer;
-          if (deadline !== void 0 && Date.now() >= deadline) break outer;
+          if (deadline !== void 0 && performance.now() >= deadline) break outer;
         }
         cycles++;
         if (spec.count && cycles >= spec.count) break;
@@ -1706,7 +1782,7 @@ function num(v, min, max, fallback) {
 }
 async function ledEffect(animator, data) {
   const effect = String(data.effect ?? "blink");
-  if (!(effect in EFFECTS)) throw new Error(`unknown effect '${effect}' (one of ${Object.keys(EFFECTS).join(", ")})`);
+  if (!Object.hasOwn(EFFECTS, effect)) throw new Error(`unknown effect '${effect}' (one of ${Object.keys(EFFECTS).join(", ")})`);
   let interval = data.interval !== void 0 ? num(data.interval, 0.05, 10, 0.4) * 1e3 : void 0;
   if (interval === void 0 && data.speed !== void 0) interval = num(data.speed, 50, 1e4, 400);
   if (interval === void 0) interval = EFFECT_DEFAULT_INTERVAL[effect] ?? 400;
@@ -1740,11 +1816,11 @@ async function ledStatus(animator, data) {
   if (raw !== void 0) colour = parseColour(raw);
   else if (data.state !== void 0) {
     const st = String(data.state);
-    if (!(st in STATUS_COLOURS)) throw new Error(`unknown state '${st}' (one of ${Object.keys(STATUS_COLOURS).join(", ")})`);
+    if (!Object.hasOwn(STATUS_COLOURS, st)) throw new Error(`unknown state '${st}' (one of ${Object.keys(STATUS_COLOURS).join(", ")})`);
     colour = parseColour(STATUS_COLOURS[st]);
   }
   const effect = data.effect === void 0 ? void 0 : String(data.effect);
-  if (effect !== void 0 && effect !== "none" && !(effect in EFFECTS)) throw new Error(`unknown effect '${effect}'`);
+  if (effect !== void 0 && effect !== "none" && !Object.hasOwn(EFFECTS, effect)) throw new Error(`unknown effect '${effect}'`);
   const pressedRaw = data.pressed_color ?? data.pressed_colour;
   const pressed = pressedRaw === void 0 || pressedRaw === null || pressedRaw === "" ? void 0 : parseColour(pressedRaw);
   const clear = Boolean(data.clear);
@@ -1798,6 +1874,8 @@ var Handoff = class {
   joins = /* @__PURE__ */ new Map();
   /** Devices this instance is letting go of, as an old instance. */
   leaving = /* @__PURE__ */ new Set();
+  /** Devices that are here: with a record at the start, or joined since. */
+  held = /* @__PURE__ */ new Set();
   stopped = false;
   get store() {
     return this.host.store;
@@ -1805,6 +1883,7 @@ var Handoff = class {
   /** At start: every device Zigbee2MQTT has now has been had here; keep its name and options. */
   seed(ieees) {
     for (const ieee of ieees) {
+      this.held.add(ieee.toLowerCase());
       this.touch(ieee, this.host.lastSeen(ieee) ?? 0);
       this.keepProfile(ieee);
     }
@@ -1823,24 +1902,32 @@ var Handoff = class {
     const profile = this.host.profile(ieee);
     if (profile) this.store.setProfile(ieee, profile);
   }
-  /** The device left, or was removed from, this instance: it was had until now. */
-  left(ieee) {
-    if (!this.leaving.has(ieee.toLowerCase())) this.touch(ieee, this.host.now());
+  /**
+   * The device left, or was removed from, this instance: it was had until now. Not one that
+   * left before a join here was complete (a pairing tried again): it was never had, and
+   * counting it would make this instance's nothing newer than the settings another one holds.
+   */
+  left(raw) {
+    const ieee = raw.toLowerCase();
+    if (!this.held.delete(ieee)) return;
+    if (!this.leaving.has(ieee)) this.touch(ieee, this.host.now());
   }
   /** A successful join interview: ask whoever last had the device for what it knew. */
   joined(raw) {
     const ieee = raw.toLowerCase();
     const old = this.joins.get(ieee);
     if (old) clearTimeout(old.timer);
+    const unsettled = old && !old.winner && old.waiting.size === 0 ? old : void 0;
     const join = {
       id: `${this.host.base()}:${this.host.now()}`,
-      prior: this.store.had(ieee),
-      before: { model: this.store.model(ieee), settings: this.store.all(ieee) },
+      prior: unsettled ? unsettled.prior : this.store.had(ieee),
+      before: unsettled?.before ?? { model: this.store.model(ieee), settings: this.store.all(ieee) },
       offers: [],
       waiting: /* @__PURE__ */ new Set(),
       evicted: false,
       acks: 0
     };
+    this.held.add(ieee);
     this.touch(ieee, this.host.now());
     this.keepProfile(ieee);
     this.joins.set(ieee, join);
@@ -1909,10 +1996,10 @@ var Handoff = class {
     } catch (error) {
       this.host.log.warning(`Control4: could not remove ${ieee}, which joined ${to}: ${error.message}`);
     } finally {
-      this.store.forget(ieee);
       this.leaving.delete(ieee);
     }
     if (this.stopped) return;
+    this.store.forget(ieee);
     this.host.log.info(`Control4: ${ieee} joined ${to}; its saved settings here are dropped${evicted ? " and its record removed" : ""}`);
     this.host.send(ieee, "done", { from: this.host.base(), to, id, evicted });
   }
@@ -1998,6 +2085,12 @@ function wrapZ2mLogger(logger) {
   };
 }
 
+// src/devices/press.ts
+var PRESS_GESTURES = ["tap"];
+var HELD_LOST_MS = 6e4;
+var MADE_UP_RELEASE_MS = 100;
+var MADE_UP_COUNT_MS = 1700;
+
 // src/devices/base.ts
 var UnsupportedKey = class extends Error {
 };
@@ -2022,6 +2115,9 @@ var C4Device = class {
   sleepers = /* @__PURE__ */ new Set();
   stopped = false;
   captureUntil = 0;
+  /** The place of each setting's latest save in this handler's order of saves. */
+  settingWrites = /* @__PURE__ */ new Map();
+  settingWriteCount = 0;
   /** False for a device whose buttons never report a hold: its press is known to be a tap at once. */
   hasHold = true;
   get log() {
@@ -2098,7 +2194,16 @@ var C4Device = class {
     return v === void 0 || v === null ? fallback : v;
   }
   saveSetting(key, value) {
+    this.settingWrites.set(key, ++this.settingWriteCount);
     this.ctx.store.set(this.ieee, key, value);
+  }
+  /** A mark for settingWrittenSince: now, in this device's order of saved settings. */
+  settingMark() {
+    return this.settingWriteCount;
+  }
+  /** Whether the setting was saved after `mark`: a slow read of the device started then must not undo it. */
+  settingWrittenSince(mark, key) {
+    return (this.settingWrites.get(key) ?? 0) > mark;
   }
   option(key) {
     return this.ctx.deviceOption(this.ieee, key);
@@ -2181,9 +2286,13 @@ var C4Device = class {
    * fast count the gesture closes is published after it.
    */
   emitAction(button, gesture, extra = {}, fastTaps = true) {
+    const madeUp = extra.action_test === true;
     const emitFast = (fast, allTapsKnown) => this.emitAction(button, fast, { ...extra, action_known_taps: allTapsKnown }, false);
-    if (fastTaps && gesture === "release") this.rememberRelease(button);
-    const tap = fastTaps ? this.ctx.fast.observe(this.tapKey(button), gesture, this.tapWindow(), emitFast, this.hasHold) : {};
+    if (fastTaps && gesture === "release" && !madeUp) this.rememberRelease(button);
+    if (!madeUp) this.trackHold(button, gesture);
+    const run = this.madeUpTap;
+    if (run && !madeUp && run.button === button && (gesture === "press" || gesture === "hold")) run.overtaken = true;
+    const tap = fastTaps ? this.ctx.fast.observe(this.tapKey(button), gesture, this.tapWindow(), emitFast, this.hasHold, madeUp) : {};
     const payload = {
       action: `${button}_${gesture}`,
       action_button: button,
@@ -2193,8 +2302,66 @@ var C4Device = class {
     };
     this.publish(payload);
     this.sendEvent(payload);
+    if (madeUp) run?.published.push(`${button}_${gesture}`);
     if (tap.knownTapIndex !== void 0) this.emitAction(button, "tap_known", { ...extra, action_tap_index: tap.knownTapIndex }, false);
     if (tap.fastCount) emitFast(tap.fastCount, tap.allTapsKnown === true);
+  }
+  /** The buttons held down now, each with the timer that gives up on its let-go. */
+  heldButtons = /* @__PURE__ */ new Map();
+  trackHold(button, gesture) {
+    if (!["hold", "hold_release", "press", "release"].includes(gesture)) return;
+    this.cancel(this.heldButtons.get(button));
+    this.heldButtons.delete(button);
+    if (gesture === "hold")
+      this.heldButtons.set(
+        button,
+        this.after(HELD_LOST_MS, () => this.heldButtons.delete(button))
+      );
+  }
+  /** The made-up tap under way: what it has published, and whether a real press took over. */
+  madeUpTap;
+  /** The buttons a press request can name, by the names their events carry; none on a remote or a device without buttons. */
+  pressTargets() {
+    return /* @__PURE__ */ new Map();
+  }
+  /**
+   * Make up one tap of a button (a press request): the run of events a finger's
+   * tap publishes, on the same topics and through the same tap counter, each
+   * marked `test`. Nothing is sent to the device, so a button that drives its
+   * own load is refused, and so is one being held or tapped right now. A real
+   * press on the button takes over: the tap counter counts both, and the rest of
+   * the made-up tap is dropped, since the device's own release and count follow.
+   * Resolves to the actions published.
+   */
+  async pressTap(button) {
+    const targets = this.pressTargets();
+    if (!targets.size) throw new Error(`a ${this.model} has no button a press request can press`);
+    const target = targets.get(button);
+    if (!target) throw new Error(`it has no button '${button}' (it has ${[...targets.keys()].join(", ")})`);
+    if (target.drivesLoad) throw new Error(`${button} drives the device's own load, which a made-up press can't switch`);
+    if (this.madeUpTap) throw new Error("a made-up press is still running on this device");
+    if (this.ctx.fast.counting(this.tapKey(button))) throw new Error(`${button} was pressed just now, and its taps are still being counted`);
+    if (this.heldButtons.has(button)) throw new Error(`${button} is being held`);
+    const run = { button, published: [], overtaken: false };
+    this.madeUpTap = run;
+    const extra = { action_button_id: target.id, action_test: true };
+    const wait2 = async (ms) => {
+      await this.sleep(ms);
+      if (this.stopped) throw new Error("the extension let go of the device during the made-up press");
+      if (run.overtaken) throw new Error(`a real press on ${button} took over from the made-up one`);
+    };
+    try {
+      this.emitAction(button, "press", extra);
+      if (this.hasHold) {
+        await wait2(MADE_UP_RELEASE_MS);
+        this.emitAction(button, "release", extra);
+      }
+      await wait2(MADE_UP_COUNT_MS - (this.hasHold ? MADE_UP_RELEASE_MS : 0));
+      this.emitAction(button, "single", extra);
+      return run.published;
+    } finally {
+      this.madeUpTap = void 0;
+    }
   }
   tapKey(button) {
     return `${this.ieee}:${button}`;
@@ -2370,9 +2537,17 @@ function toBool(value) {
   return s === "on" || s === "true" || s === "1" || s === "yes";
 }
 function toNumber(value, min, max) {
-  const n = Number(value);
+  const n = typeof value === "number" || typeof value === "string" && value.trim() ? Number(value) : Number.NaN;
   if (!Number.isFinite(n)) throw new Error(`'${value}' is not a number`);
   return Math.max(min, Math.min(max, n));
+}
+function toOnOff(value, isOn) {
+  if (typeof value === "boolean") return value;
+  const s = typeof value === "string" ? value.trim().toUpperCase() : "";
+  if (s === "ON") return true;
+  if (s === "OFF") return false;
+  if (s === "TOGGLE") return !isOn();
+  throw new Error(`state '${value}' is not ON, OFF or TOGGLE`);
 }
 
 // src/core/transport.ts
@@ -2424,7 +2599,7 @@ var Confirmations = class {
   wait(tag, nwk, profile) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(tag);
+        if (this.pending.get(tag)?.timer === timer) this.pending.delete(tag);
         reject(new DeliveryError("no delivery confirmation", "unconfirmed"));
       }, SENT_TIMEOUT_MS);
       timer.unref?.();
@@ -2700,6 +2875,7 @@ var sleep2 = (ms) => new Promise((r) => {
   const t = setTimeout(r, ms);
   t.unref?.();
 });
+var monotonic = () => performance.now();
 function isDeliveryFailure(error) {
   return error instanceof DeliveryError || error?.name === "DeliveryError" || error?.name === "TimeoutError";
 }
@@ -2738,6 +2914,8 @@ var Link = class {
   waiting = [];
   /** Devices with a load command under way (sendWithRecovery): their frames skip the window. */
   loadCommands = /* @__PURE__ */ new Map();
+  /** Each load's commands by number (sendWithRecovery): the newest given, the newest delivered, and those not settled yet. */
+  loads = /* @__PURE__ */ new Map();
   stop() {
     this.stopped = true;
     for (const w of this.waiting.splice(0)) w.fail(new Error("Control4: link stopped"));
@@ -2749,7 +2927,7 @@ var Link = class {
   // -- pacing ---------------------------------------------------------------
   /** `waited`: how long the frame already waited for the send window. */
   async waitTurn(ieee, waited = 0) {
-    const now = this.host.now();
+    const now = monotonic();
     const slot = Math.max(now, this.nextDev.get(ieee) ?? 0, this.nextGlobal);
     this.nextDev.set(ieee, slot + SEND_GAP_DEVICE);
     this.nextGlobal = slot + SEND_GAP_GLOBAL;
@@ -2773,7 +2951,7 @@ var Link = class {
    */
   async transmit(ieee, send, urgent = false) {
     if (this.stopped) throw new Error("Control4: link stopped");
-    const queuedAt = this.host.now();
+    const queuedAt = monotonic();
     await new Promise((go, fail) => {
       this.waiting.push({ ieee, urgent, go, fail });
       this.pump();
@@ -2788,7 +2966,7 @@ var Link = class {
       this.pump();
     };
     try {
-      await this.waitTurn(ieee, this.host.now() - queuedAt);
+      await this.waitTurn(ieee, monotonic() - queuedAt);
       hold = setTimeout(release, TX_SLOT_HOLD_MAX);
       hold.unref?.();
       return await send();
@@ -2990,7 +3168,7 @@ var Link = class {
       await dev.sendText(`0g${seq} ${prop}`);
     } catch (error) {
       this.host.log.debug(`Control4: get ${prop} on ${dev.ieee} failed: ${error}`);
-      this.pending.delete(key);
+      if (!this.pending.delete(key)) return reply;
       return void 0;
     }
     if (this.pending.has(key)) {
@@ -3105,7 +3283,7 @@ var Link = class {
     if (this.stopped) return;
     const queued = this.stateReads.get(ieee);
     if (queued) queued.run = run;
-    else this.stateReads.set(ieee, { at: this.host.now() + delay, run, tries: 0 });
+    else this.stateReads.set(ieee, { at: monotonic() + delay, run, tries: 0 });
     this.wakeReads?.();
     void this.drainStateReads();
   }
@@ -3122,7 +3300,7 @@ var Link = class {
         for (const entry of this.stateReads) if (!next || entry[1].at < next[1].at) next = entry;
         if (!next) return;
         const [ieee, job] = next;
-        const wait2 = job.at - this.host.now();
+        const wait2 = job.at - monotonic();
         if (wait2 > 0) {
           await new Promise((resolve) => {
             const done = () => {
@@ -3144,7 +3322,7 @@ var Link = class {
           this.host.log.debug(`Control4: state read of ${ieee} failed: ${error}`);
         }
         if (result === "failed" && job.tries < STATE_READ_RETRIES.length && !this.stateReads.has(ieee) && !this.stopped) {
-          this.stateReads.set(ieee, { at: this.host.now() + STATE_READ_RETRIES[job.tries], run: job.run, tries: job.tries + 1 });
+          this.stateReads.set(ieee, { at: monotonic() + STATE_READ_RETRIES[job.tries], run: job.run, tries: job.tries + 1 });
         }
         if (result !== "skipped") await sleep2(STATE_READ_GAP);
       }
@@ -3153,22 +3331,64 @@ var Link = class {
     }
   }
   // -- recovery -----------------------------------------------------------------
-  async sendWithRecovery(ieee, send, label) {
+  /**
+   * Send a load command, once more after a delivery failure. True when it is the last
+   * one the load got, and so says what the load does. A newer command for the same
+   * `load` (a device's channel; "" when it has one load) overtakes it: it is not sent
+   * again, or an ON that got no confirmation would undo the OFF that followed it. One
+   * that had already reached the load waits for the newer one's outcome: false when that
+   * got there, and the caller must not publish what it asked for; true when it didn't.
+   */
+  async sendWithRecovery(ieee, send, label, load = "") {
+    const key = `${ieee}:${load}`;
+    const cmds = this.loads.get(key) ?? { newest: 0, delivered: 0, open: /* @__PURE__ */ new Map() };
+    this.loads.set(key, cmds);
+    const token = ++cmds.newest;
+    let settled = () => {
+    };
+    cmds.open.set(token, new Promise((resolve) => settled = resolve));
     this.loadCommands.set(ieee, (this.loadCommands.get(ieee) ?? 0) + 1);
     try {
-      return await send();
-    } catch (error) {
-      if (!isDeliveryFailure(error)) throw error;
-      this.host.log.info(`Control4: ${label} to ${ieee} failed (${error.message}) - refreshing routes, retrying in ${RETRY_DELAY / 1e3}s`);
-      this.requestRouteRefresh(`${label} to ${ieee} failed`);
-      await sleep2(RETRY_DELAY);
-      const result = await send();
-      this.host.log.info(`Control4: ${label} to ${ieee} succeeded on retry`);
-      return result;
+      if (!await this.deliverLoad(ieee, send, label, () => cmds.newest === token)) return false;
+      cmds.delivered = Math.max(cmds.delivered, token);
     } finally {
+      cmds.open.delete(token);
+      settled();
       const n = (this.loadCommands.get(ieee) ?? 1) - 1;
       if (n > 0) this.loadCommands.set(ieee, n);
       else this.loadCommands.delete(ieee);
+    }
+    while (cmds.delivered === token) {
+      const newer = [...cmds.open].find(([t]) => t > token);
+      if (!newer) return true;
+      await newer[1];
+    }
+    return false;
+  }
+  /** Send it, and once more after a delivery failure while it is the `newest`; false when it was given up for a newer one. */
+  async deliverLoad(ieee, send, label, newest) {
+    const superseded = () => {
+      this.host.log.debug(`Control4: ${label} to ${ieee} was overtaken by a newer one - not sent again`);
+      return false;
+    };
+    try {
+      await send();
+      return true;
+    } catch (error) {
+      if (!isDeliveryFailure(error)) throw error;
+      if (!newest()) return superseded();
+      this.host.log.info(`Control4: ${label} to ${ieee} failed (${error.message}) - refreshing routes, retrying in ${RETRY_DELAY / 1e3}s`);
+      this.requestRouteRefresh(`${label} to ${ieee} failed`);
+      await sleep2(RETRY_DELAY);
+      if (!newest()) return superseded();
+      try {
+        await send();
+      } catch (retryError) {
+        if (!newest() && isDeliveryFailure(retryError)) return superseded();
+        throw retryError;
+      }
+      this.host.log.info(`Control4: ${label} to ${ieee} succeeded on retry`);
+      return true;
     }
   }
   /**
@@ -3323,14 +3543,15 @@ var LoadControl = class {
     const cur = Number(this.dev.state().brightness);
     return cur > 0 ? cur : DEFAULT_ON_LEVEL;
   }
-  /** Send Move-to-Level-with-On/Off (recovering once from a delivery failure). */
+  /** Send Move-to-Level-with-On/Off (recovering once from a delivery failure). False when a newer command overtook it. */
   async moveTo(level, transitionSeconds) {
     const dev = this.dev;
     const tenths = Math.round(transitionSeconds * 10);
     dev.log.debug(`Control4 ${dev.name} -> ZCL move_to_level_with_on_off level=${level} transition=${tenths / 10}s`);
     this.options.onMove?.(tenths / 10, level);
+    let latest;
     try {
-      await dev.ctx.link.sendWithRecovery(
+      latest = await dev.ctx.link.sendWithRecovery(
         dev.ieee,
         () => dev.sendFrame({
           profile: HA_PROFILE,
@@ -3345,13 +3566,14 @@ var LoadControl = class {
       this.options.onSent?.(false);
       throw error;
     }
-    this.options.onSent?.(true);
+    if (latest) this.options.onSent?.(true);
+    return latest;
   }
   /**
    * A fade the dimmer runs itself: `0i<seq> c4.dm.rtl 00 <level %> <ms>`, one frame
    * for a fade of any length, where a ZCL level command takes the dimmer's stored
    * fades. The target is held to the dimmer's min / max brightness. Returns the level
-   * (0-254) it fades to.
+   * (0-254) it fades to, or undefined when a newer command overtook it.
    */
   async fadeTo(level, seconds) {
     const dev = this.dev;
@@ -3375,37 +3597,33 @@ var LoadControl = class {
     const text = `c4.dm.rtl 00 ${hex2(pct)} ${ms.toString(16).padStart(8, "0")}`;
     dev.log.debug(`Control4 ${dev.name} -> hardware fade to ${pct} % over ${seconds}s (${text})`);
     this.options.onMove?.(seconds, level);
+    let latest;
     try {
-      await dev.ctx.link.sendWithRecovery(dev.ieee, () => dev.sendText(`0i${hex4(dev.nextSeq())} ${text}`), "fade command");
+      latest = await dev.ctx.link.sendWithRecovery(dev.ieee, () => dev.sendText(`0i${hex4(dev.nextSeq())} ${text}`), "fade command");
     } catch (error) {
       this.options.onSent?.(false);
       throw error;
     }
+    if (!latest) return void 0;
     this.options.onSent?.(true);
     return level;
   }
   /** /set for state / brightness / transition (one call per message). */
   async set(meta, dimmable) {
-    const msg = meta.message;
-    const transitionOverride = msg.transition !== void 0 ? toNumber(msg.transition, 0, 6553) : void 0;
-    let state = msg.state !== void 0 ? String(msg.state).toUpperCase() : void 0;
-    const brightness = dimmable && msg.brightness !== void 0 ? Math.round(toNumber(msg.brightness, 0, 254)) : void 0;
-    const current = String(this.dev.state().state ?? "OFF").toUpperCase();
-    if (state === "TOGGLE") state = current === "ON" ? "OFF" : "ON";
+    const { on, brightness, transition: transitionOverride } = lightRequest(meta.message, dimmable, () => this.dev.isOn());
     const hardware = this.options.hardwareFade !== void 0 && transitionOverride !== void 0 && transitionOverride > 0;
     const fadeFor = (level2) => hardware && (this.options.fadeAllowed?.(level2) ?? true);
-    if (state === "OFF" || brightness === 0 && state !== "ON") {
-      if (fadeFor(0)) {
-        await this.fadeTo(0, transitionOverride);
-        return { state: "OFF" };
-      }
+    if (on === false || brightness === 0 && on !== true) {
+      if (fadeFor(0)) return await this.fadeTo(0, transitionOverride) === void 0 ? void 0 : { state: "OFF" };
       const t = Math.max(transitionOverride ?? this.offTransition(), this.options.minOffTransition ?? 0);
-      await this.moveTo(0, t);
-      return { state: "OFF" };
+      return await this.moveTo(0, t) ? { state: "OFF" } : void 0;
     }
     let level = brightness !== void 0 && brightness > 0 ? brightness : this.onLevel();
-    if (fadeFor(level)) level = await this.fadeTo(level, transitionOverride);
-    else await this.moveTo(level, Math.max(transitionOverride ?? this.onTransition(), this.options.minOnTransition ?? 0));
+    if (fadeFor(level)) {
+      const faded = await this.fadeTo(level, transitionOverride);
+      if (faded === void 0) return void 0;
+      level = faded;
+    } else if (!await this.moveTo(level, Math.max(transitionOverride ?? this.onTransition(), this.options.minOnTransition ?? 0))) return void 0;
     if (!dimmable) return { state: "ON" };
     return { state: "ON", brightness: level };
   }
@@ -3435,6 +3653,8 @@ var LoadControl = class {
     if (key === "set_on_ramp") await apply(RAMP_IDX_ON, v.time_ms);
     else if (key === "set_off_ramp") await apply(RAMP_IDX_OFF, v.time_ms);
     else if (key === "set_on_off_ramps") {
+      toNumber(v.on_time_ms, 0, 65535);
+      toNumber(v.off_time_ms, 0, 65535);
       await apply(RAMP_IDX_ON, v.on_time_ms);
       await apply(RAMP_IDX_OFF, v.off_time_ms);
     }
@@ -3450,6 +3670,14 @@ var LoadControl = class {
     return { [key]: seconds };
   }
 };
+function lightRequest(msg, dimmable, isOn, maxTransition = 6553) {
+  const given = (v) => v !== void 0 && v !== null;
+  const on = given(msg.state) ? toOnOff(msg.state, isOn) : void 0;
+  const brightness = dimmable && given(msg.brightness) ? Math.round(toNumber(msg.brightness, 0, 254)) : void 0;
+  const transition = given(msg.transition) ? toNumber(msg.transition, 0, maxTransition) : void 0;
+  if (on === void 0 && brightness === void 0) throw new Error(dimmable ? "a state or a brightness is needed" : "a state is needed");
+  return { on, brightness, transition };
+}
 function reportedLevel(level) {
   return pctToBrightness(Math.floor(level * 100 / 255));
 }
@@ -3516,7 +3744,7 @@ var FadeHold = class {
   }
   /** Keep the window open at least `ms` from now (never shortens it). */
   arm(fade, ms) {
-    const endsAt = Date.now() + ms;
+    const endsAt = monotonic() + ms;
     if (fade.timer && endsAt <= fade.endsAt) return;
     this.dev.cancel(fade.timer);
     fade.endsAt = endsAt;
@@ -3897,6 +4125,13 @@ var DmxDevice = class extends C4Device {
   buttonName(id) {
     return this.buttons[id] ?? `button_${id}`;
   }
+  /** Whether the device switches its own load from this button: the fan's, an outlet's and the receptacle's do. */
+  drivesLoad(_id) {
+    return true;
+  }
+  pressTargets() {
+    return new Map(Object.entries(this.buttons).map(([id, name]) => [name, { id: Number(id), drivesLoad: this.drivesLoad(Number(id)) }]));
+  }
   fire(hex, gesture, count2) {
     const id = parseHex(hex);
     if (id === void 0) return;
@@ -3982,17 +4217,22 @@ var Fan = class extends DmxDevice {
   }
   /** Transition-time params (as the Director provisions) and the speed LEDs. */
   async provision() {
+    let lost = 0;
     for (let i = 1; i <= 6; i++) {
-      await this.trySet(`c4.dm.tv 00 ${hex2(i)} 00`);
+      if (!await this.trySet(`c4.dm.tv 00 ${hex2(i)} 00`)) lost++;
       await this.sleep(50);
     }
     for (let btn = 0; btn <= 4; btn++) {
       for (const cmd of [`c4.dmx.led ${hex2(btn)} 00 00`, `c4.dmx.led ${hex2(btn)} 01 ${hex2(7 - btn)}`, `c4.dmx.led ${hex2(btn)} 02 00`]) {
-        await this.trySet(cmd);
+        if (!await this.trySet(cmd)) lost++;
         await this.sleep(50);
       }
     }
     if (!this.alive) return;
+    if (lost) {
+      this.log.info(`Control4 ${this.name}: ${lost} frames of the fan's set-up were not delivered; it is set up again at the next start`);
+      return;
+    }
     this.saveSetting(FAN_PROVISIONED_KEY, true);
     this.log.info(`Control4 ${this.name}: fan provisioned (ramps + speed LEDs)`);
   }
@@ -4016,13 +4256,11 @@ var Fan = class extends DmxDevice {
     if (key === "state" || key === "speed") {
       const msg = meta.message;
       let speed;
-      if (msg.speed !== void 0) speed = Math.round(toNumber(msg.speed, 0, 4));
+      if (msg.speed !== void 0 && msg.speed !== null) speed = Math.round(toNumber(msg.speed, 0, 4));
       else {
-        let s = String(msg.state ?? value).toUpperCase();
-        if (s === "TOGGLE") s = String(this.state().state ?? "OFF").toUpperCase() === "ON" ? "OFF" : "ON";
-        speed = s === "ON" ? Number(this.setting("last_speed", 4)) || 4 : 0;
+        speed = toOnOff(msg.state ?? value, () => this.isOn()) ? Number(this.setting("last_speed", 4)) || 4 : 0;
       }
-      await this.ctx.link.sendWithRecovery(this.ieee, () => this.set(`c4.dmx.fsc 00 ${hex2(speed)}`), "fan command");
+      if (!await this.ctx.link.sendWithRecovery(this.ieee, () => this.set(`c4.dmx.fsc 00 ${hex2(speed)}`), "fan command")) return void 0;
       if (speed > 0) this.saveSetting("last_speed", speed);
       return speed > 0 ? { state: "ON", speed } : { state: "OFF" };
     }
@@ -4040,6 +4278,13 @@ var DIM1Z_LEDS = [
 var DIM1Z_LED_NAMES = { top: [0], button_1: [0], bottom: [1], button_2: [1] };
 var PADDLE_NS = /^c4\.dm\.b([0-9a-f]+)([cbe])$/;
 var DmDevice = class extends C4Device {
+  /** Whether the paddle switches the device's own load. */
+  paddleDrivesLoad() {
+    return true;
+  }
+  pressTargets() {
+    return new Map(Object.entries(DM_BUTTONS).map(([id, name]) => [name, { id: Number(id), drivesLoad: this.paddleDrivesLoad() }]));
+  }
   fireDm(hex, gesture) {
     const id = parseHex(hex);
     if (id === void 0) return;
@@ -4070,7 +4315,7 @@ var Dim1z = class extends DmDevice {
   // A hold reports b<idx>b / b<idx>e with no paddle-down before it, so a
   // paddle-down is a tap the moment it arrives.
   hasHold = false;
-  /** Until when the load may still be ramping (ms epoch): our fade + settle, or the last c4.dm.t0c + settle. */
+  /** Until when the load may still be ramping (monotonic ms): our fade + settle, or the last c4.dm.t0c + settle. */
   rampUntil = 0;
   /** The DIM1-Z's mid-fade c4.dm.t0c reports; one that stops short has the real level read. */
   hold = new FadeHold(this, LED_REPAINT_SETTLE, {
@@ -4124,7 +4369,7 @@ var Dim1z = class extends DmDevice {
         verifyDm: (matches, resend) => {
           void this.ctx.link.scheduleVerify(this, "dm led paint", "c4.dm.is", matches, resend, 1500);
         },
-        quietMs: () => Math.max(0, this.rampUntil - Date.now()),
+        quietMs: () => Math.max(0, this.rampUntil - monotonic()),
         // Button 1 is the top paddle, as its events name it.
         ledsOf: (name) => DIM1Z_LED_NAMES[name]
       },
@@ -4134,16 +4379,16 @@ var Dim1z = class extends DmDevice {
   }
   noteRamp(ms) {
     this.levelEpoch++;
-    this.rampUntil = Math.max(this.rampUntil, Date.now() + ms);
+    this.rampUntil = Math.max(this.rampUntil, monotonic() + ms);
   }
   get ramping() {
-    return this.rampUntil > Date.now();
+    return this.rampUntil > monotonic();
   }
   /** Wait for the load to stop ramping (a held paddle keeps extending it): false if it never does or the handler stops. */
   async rampDone() {
     for (let waits = 0; this.ramping; waits++) {
       if (waits >= STATE_READ_RAMP_WAITS || this.stopped) return false;
-      await this.sleep(this.rampUntil - Date.now());
+      await this.sleep(this.rampUntil - monotonic());
     }
     return !this.stopped;
   }
@@ -4332,6 +4577,7 @@ var Dim1z = class extends DmDevice {
    */
   async readSettings() {
     if (this.stopped || this.setting(SETTINGS_READ_KEY) !== void 0) return "skipped";
+    const mark = this.settingMark();
     const isReply = await this.quietGet("c4.dm.is");
     if (!isReply) return "failed";
     const is = isReply.status === "000" ? isReply.values : [];
@@ -4363,6 +4609,7 @@ var Dim1z = class extends DmDevice {
       put(p.key, p.kind === "percent" ? percent(value) : parseHex(value));
     }
     if (this.stopped) return "skipped";
+    for (const key of Object.keys(read)) if (this.settingWrittenSince(mark, key === "paddle_local_control" ? "ba" : key)) delete read[key];
     const shown = this.initialState();
     const changed = Object.keys(read).filter((k) => shown[k] !== read[k]);
     for (const [key, value] of Object.entries(read)) {
@@ -4398,6 +4645,10 @@ var Dim1z = class extends DmDevice {
     if (this.led.handles(key)) return this.led.set(key, value);
     if (this.anim.handles(key)) return this.anim.set(key, value);
     return super.setValue(key, value, meta);
+  }
+  /** Its "Paddle controls local load" setting, on until read or set. */
+  paddleDrivesLoad() {
+    return Boolean(this.setting("ba", 1));
   }
   initialState() {
     const ba = this.setting("ba", 1);
@@ -4495,11 +4746,10 @@ var Outlet = class extends DmxDevice {
       const ep = meta.endpoint ?? "l1";
       const idx = OUTLET_ENDPOINTS[ep];
       if (idx === void 0) throw new Error(`unknown outlet '${ep}'`);
-      let s = String(value).toUpperCase();
-      if (s === "TOGGLE") s = String(this.state()[`state_${ep}`] ?? "OFF").toUpperCase() === "ON" ? "OFF" : "ON";
-      const on = s === "ON";
-      await this.ctx.link.sendWithRecovery(this.ieee, () => this.set(`c4.dm.tv ${hex2(idx)} 00 ${on ? "64" : "00"}`), "outlet command");
-      return { state: on ? "ON" : "OFF" };
+      const on = toOnOff(value, () => String(this.state()[`state_${ep}`] ?? "OFF").toUpperCase() === "ON");
+      const send = () => this.set(`c4.dm.tv ${hex2(idx)} 00 ${on ? "64" : "00"}`);
+      const latest = await this.ctx.link.sendWithRecovery(this.ieee, send, "outlet command", ep);
+      return latest ? { state: on ? "ON" : "OFF" } : void 0;
     }
     return super.setValue(key, value, meta);
   }
@@ -4694,6 +4944,7 @@ var Gen3Device = class extends DmxDevice {
   async readSettings() {
     if (this.stopped || this.setting(SETTINGS_READ_KEY) !== void 0) return "skipped";
     const read = {};
+    const mark = this.settingMark();
     let complete = true;
     for (const r of this.settingReads()) {
       const reply = await this.get(r.prop);
@@ -4705,6 +4956,7 @@ var Gen3Device = class extends DmxDevice {
       if (reply.status !== "000") continue;
       Object.assign(read, r.parse(reply.values) ?? {});
     }
+    for (const key of Object.keys(read)) if (this.settingWrittenSince(mark, key)) delete read[key];
     this.applyRead(read);
     if (!complete) return "failed";
     this.saveSetting(SETTINGS_READ_KEY, Date.now());
@@ -4857,8 +5109,10 @@ var Gen3Device = class extends DmxDevice {
     }
     const modeSlot = this.led.modes.get(key);
     if (modeSlot !== void 0) {
+      const out = await super.setValue(key, value, meta);
       this.anim?.animator.forgetBorrowed(modeSlot);
       this.noteBorrow(modeSlot, false);
+      return out;
     }
     if (this.anim?.handles(key)) return this.anim.set(key, value);
     return super.setValue(key, value, meta);
@@ -4940,6 +5194,11 @@ var PaddleDevice = class extends Gen3Device {
     const name = this.setting(`led_${half}_${on ? "on" : "off"}_color`);
     const hex = name ? PALETTE_HEX[name] ?? "000000" : "000000";
     return scaleHex(hex, Number(this.setting(LED_BRIGHTNESS_KEY, 100)));
+  }
+  /** Every behaviour but event_only moves the load; one not read yet counts as its factory behaviour, which does. */
+  drivesLoad(id) {
+    const half = PADDLE_HALVES.find((h) => h.half === this.buttons[id])?.half;
+    return !half || this.behaviour(half) !== "event_only";
   }
   /** A half's button behaviour as last read or set (its factory behaviour until then). */
   behaviour(half) {
@@ -5182,8 +5441,9 @@ var Sw120277 = class extends PaddleDevice {
     if (b === "load_on") this.publish({ state: "ON" });
     else if (b === "load_off") this.publish({ state: "OFF" });
   }
+  /** False when a newer command overtook it. */
   async onOff(on) {
-    await this.ctx.link.sendWithRecovery(
+    return this.ctx.link.sendWithRecovery(
       this.ieee,
       () => this.sendFrame({
         profile: HA_PROFILE,
@@ -5197,10 +5457,8 @@ var Sw120277 = class extends PaddleDevice {
   }
   async setValue(key, value, meta) {
     if (key === "state") {
-      let s = String(value).toUpperCase();
-      if (s === "TOGGLE") s = String(this.state().state ?? "OFF").toUpperCase() === "ON" ? "OFF" : "ON";
-      await this.onOff(s === "ON");
-      return { state: s === "ON" ? "ON" : "OFF" };
+      const on = toOnOff(value, () => this.isOn());
+      return await this.onOff(on) ? { state: on ? "ON" : "OFF" } : void 0;
     }
     if (key === "paddle_local_control") return this.setLocalControl(value);
     return super.setValue(key, value, meta);
@@ -5247,6 +5505,10 @@ var Keypad = class extends DmxDevice {
       ids,
       "kp"
     );
+  }
+  /** A keypad has no load. */
+  drivesLoad() {
+    return false;
   }
   start(hotLoad = false) {
     super.start(hotLoad);
@@ -5430,6 +5692,19 @@ var Kc120277 = class extends Gen3Device {
   buttonName(id) {
     return `button_${kcButtonNumber(id, this.layout())}`;
   }
+  /** A keypad has no load; the keypad dimmer's buttons do (kd120.ts). */
+  drivesLoad(_wire) {
+    return false;
+  }
+  /** The buttons its exposes list: the fitted ones, or every position's while those aren't known. */
+  pressTargets() {
+    const out = /* @__PURE__ */ new Map();
+    for (const wire of this.fittedWires() ?? Array.from({ length: KC_POSITIONS }, (_, i) => i)) {
+      const name = this.buttonName(wire);
+      if (!out.has(name)) out.set(name, { id: wire, drivesLoad: this.drivesLoad(wire) });
+    }
+    return out;
+  }
   settingReads() {
     return [
       ...super.settingReads(),
@@ -5521,6 +5796,15 @@ var Kd120 = class extends Kc120277 {
     const stored = this.setting(positionBehaviourKey(wire));
     return stored && BUTTON_BEHAVIOUR_NAMES.includes(stored) ? stored : KD_FACTORY_BEHAVIOUR;
   }
+  /** Every behaviour but event_only moves the load. What an auxiliary keypad's button does to it can't be read, so it counts as one that does. */
+  drivesLoad(wire) {
+    return wire in AUX_BUTTONS || this.behaviour(wire) !== "event_only";
+  }
+  pressTargets() {
+    const out = super.pressTargets();
+    for (const [wire, name] of Object.entries(AUX_BUTTONS)) out.set(name, { id: Number(wire), drivesLoad: this.drivesLoad(Number(wire)) });
+    return out;
+  }
   /** Wires 07 / 08 are an auxiliary keypad wired to it, not a fitted button (the KC numbering would call 07 button_4). */
   buttonName(id) {
     return AUX_BUTTONS[id] ?? super.buttonName(id);
@@ -5561,6 +5845,8 @@ var MAX_TRANSITION_S = 3600;
 var lastLevelKey = (ep) => `last_level_${ep}`;
 var OutletDimmer = class extends DmxDevice {
   buttons = OUTLET_BUTTONS;
+  /** Each outlet's reported level waiting to settle before it is remembered. */
+  settling = /* @__PURE__ */ new Map();
   onAnnounce(ns, data) {
     if (ns === "c4.dm.tc") {
       const ch = parseHex(data[0]);
@@ -5570,12 +5856,21 @@ var OutletDimmer = class extends DmxDevice {
     }
     super.onAnnounce(ns, data);
   }
-  /** An outlet's level (%) as its light state; a level above 0 is remembered for a plain turn-on. */
+  /** An outlet's level (%) as its light state; a level above 0 that stands is remembered for a plain turn-on. */
   applyLevel(ch, pct) {
     const ep = ENDPOINT_OF[ch];
     if (!ep) return;
     const level = pctToBrightness(Math.min(100, pct));
-    if (level > 0) this.saveSetting(lastLevelKey(ep), level);
+    this.cancel(this.settling.get(ep));
+    this.settling.delete(ep);
+    if (level > 0)
+      this.settling.set(
+        ep,
+        this.after(LEVEL_SETTLE, () => {
+          this.settling.delete(ep);
+          this.saveSetting(lastLevelKey(ep), level);
+        })
+      );
     this.publish(level > 0 ? { [`state_${ep}`]: "ON", [`brightness_${ep}`]: level } : { [`state_${ep}`]: "OFF" });
   }
   /** Each outlet's level, read with `0g c4.dm.tv <ch> 00` (its reply carries the level last). */
@@ -5600,18 +5895,16 @@ var OutletDimmer = class extends DmxDevice {
     const ep = meta.endpoint ?? "l1";
     const ch = OUTLET_ENDPOINTS[ep];
     if (ch === void 0) throw new Error(`unknown outlet '${ep}'`);
-    const msg = meta.message;
-    let state = msg.state === void 0 ? void 0 : String(msg.state).toUpperCase();
-    if (state === "TOGGLE") state = String(this.state()[`state_${ep}`] ?? "OFF").toUpperCase() === "ON" ? "OFF" : "ON";
+    const isOn = () => String(this.state()[`state_${ep}`] ?? "OFF").toUpperCase() === "ON";
+    const { on, brightness, transition } = lightRequest(meta.message, true, isOn, MAX_TRANSITION_S);
     let level;
-    if (state === "OFF") level = 0;
-    else if (msg.brightness !== void 0) level = Math.round(toNumber(msg.brightness, 0, 254));
+    if (on === false) level = 0;
+    else if (brightness !== void 0) level = brightness;
     else level = Number(this.setting(lastLevelKey(ep), 254)) || 254;
     const pct = level <= 0 ? 0 : Math.max(1, Math.min(100, Math.round(level * 100 / 254)));
-    const seconds = msg.transition === void 0 ? 0 : toNumber(msg.transition, 0, MAX_TRANSITION_S);
-    const ms = Math.round(seconds * 1e3);
+    const ms = Math.round((transition ?? 0) * 1e3);
     const send = ms > 0 ? () => this.sendText(`0i${hex4(this.nextSeq())} c4.dm.rtl ${hex2(ch)} ${hex2(pct)} ${ms.toString(16).padStart(8, "0")}`) : () => this.set(`c4.dm.tv ${hex2(ch)} 00 ${hex2(pct)}`);
-    await this.ctx.link.sendWithRecovery(this.ieee, send, "outlet command");
+    if (!await this.ctx.link.sendWithRecovery(this.ieee, send, "outlet command", ep)) return void 0;
     if (level > 0) this.saveSetting(lastLevelKey(ep), level);
     return level > 0 ? { state: "ON", brightness: level } : { state: "OFF" };
   }
@@ -5772,6 +6065,7 @@ var Remote = class extends C4Device {
   }
   /** `send` now when the remote is awake; otherwise (or when it fails) at its next wake, the latest per `key`. */
   async sendOrHold(key, send) {
+    this.held.delete(key);
     if (this.awake()) {
       try {
         await send();
@@ -6034,15 +6328,16 @@ var Remote = class extends C4Device {
     if (!items.length) throw new Error("show_list: items must contain at least one entry");
     const sel = Math.max(0, Math.min(items.length - 1, Math.trunc(selectedIndex) || 0));
     const listId = this.nextListId();
-    this.menu = { listId, title, tag: opts.tag ?? "", items, selectedIndex: sel };
+    const menu = { listId, title, tag: opts.tag ?? "", items, selectedIndex: sel, icons: opts.icons, cursor: opts.cursor };
+    this.menu = menu;
     const head = `c4.ln.sl ${hex4(listId)} ${hex4(items.length)} ${hex4(sel)} "${String.fromCharCode((opts.titleIcon ?? this.titleIcon) & 255)}`;
     const shown = fitLcd((s) => `0i${SEQ0} ${head}${s}"`, sanitize(title));
-    this.menu.header = `${head}${shown}"`;
+    menu.header = `${head}${shown}"`;
     try {
-      await this.sendText(`0i${hex4(this.nextSeq())} ${this.menu.header}`);
-      if (this.menu?.listId === listId) this.menu.sentAt = this.ctx.now();
+      await this.sendText(`0i${hex4(this.nextSeq())} ${menu.header}`);
+      menu.sentAt = this.ctx.now();
     } catch (error) {
-      this.menu = void 0;
+      if (this.menu === menu) this.menu = void 0;
       if (isDeliveryFailure(error)) {
         this.log.warning(`Control4 ${this.name}: menu undelivered - the remote is probably asleep; press a key and retry`);
         return;
@@ -6064,16 +6359,7 @@ var Remote = class extends C4Device {
     const cur = menu.cursor ?? menu.selectedIndex;
     const next = Math.max(0, Math.min(menu.items.length - 1, cur + direction * PAGE_SIZE));
     if (next === cur) return;
-    this.spawn(
-      (async () => {
-        const icons = menu.icons;
-        await this.showList(menu.title, menu.items, next, { tag: menu.tag });
-        if (this.menu) {
-          this.menu.cursor = next;
-          if (icons) this.menu.icons = icons;
-        }
-      })()
-    );
+    this.spawn(this.showList(menu.title, menu.items, next, { tag: menu.tag, icons: menu.icons, cursor: next }));
   }
   menuSelect(listId, idx) {
     const menu = this.menu?.listId === listId ? this.menu : void 0;
@@ -6140,17 +6426,23 @@ var Remote = class extends C4Device {
     };
     const parts = [];
     for (let i = 0; i < items.length; i++) {
-      const label = sanitize(items[i]);
+      const text = sanitize(items[i]);
       const glyph = menu.icons?.[offset + i];
       const ic = glyph !== void 0 ? String.fromCharCode(glyph) : prefix;
-      let part;
-      try {
-        part = format(itemTemplate, { icon: ic, label, index: hex4(offset + i) });
-      } catch {
-        part = format(GI_ITEM_TEMPLATE, { icon: ic, label });
+      const partFor = (label2) => {
+        try {
+          return format(itemTemplate, { icon: ic, label: label2, index: hex4(offset + i) });
+        } catch {
+          return format(GI_ITEM_TEMPLATE, { icon: ic, label: label2 });
+        }
+      };
+      const over = (label2) => render([...parts, partFor(label2)]).length + 2 - GI_MAX_FRAME;
+      let label = text;
+      if (over(label) > 0) {
+        if (parts.length) break;
+        while (label && over(label) > 0) label = label.slice(0, -1);
       }
-      if (parts.length && render([...parts, part]).length + 2 > GI_MAX_FRAME) break;
-      parts.push(part);
+      parts.push(partFor(label));
     }
     try {
       await this.sendText(render(parts), replyEp);
@@ -6175,8 +6467,8 @@ var Remote = class extends C4Device {
         return { [key]: key === "room_name" ? this.room() : text };
       }
       case "set_room_info": {
-        if (obj.room !== void 0) this.saveSetting("room_name", String(obj.room));
-        if (obj.source !== void 0) this.saveSetting("active_source", String(obj.source));
+        if (obj.room !== void 0) this.saveSetting("room_name", String(obj.room ?? ""));
+        if (obj.source !== void 0) this.saveSetting("active_source", String(obj.source ?? ""));
         if (!this.holdForWake("LCD rows")) await this.pushRoomInfo();
         return { room_name: this.room(), active_source: this.source() };
       }
@@ -6242,8 +6534,11 @@ var Sr260 = class extends Remote {
       icons.push(g);
       return label;
     });
-    await this.showList(title, labels, Number(data.selected_index ?? 0), { titleIcon: titleIcon ?? 129, tag });
-    if (this.menu && icons.some((g) => g !== void 0)) this.menu.icons = icons;
+    await this.showList(title, labels, Number(data.selected_index ?? 0), {
+      titleIcon: titleIcon ?? 129,
+      tag,
+      icons: icons.some((g) => g !== void 0) ? icons : void 0
+    });
   }
   /** A pop-up for `seconds` (0: the default 90 s); the remote takes it down itself. */
   async showMessage(message, seconds) {
@@ -6396,16 +6691,14 @@ var Rosw120 = class extends DmxDevice {
   }
   async setValue(key, value, meta) {
     if (key !== "state") return super.setValue(key, value, meta);
-    let s = String(value).toUpperCase();
-    if (s === "TOGGLE") s = this.isOn() ? "OFF" : "ON";
-    const on = s === "ON";
-    await this.ctx.link.sendWithRecovery(
+    const on = toOnOff(value, () => this.isOn());
+    const latest = await this.ctx.link.sendWithRecovery(
       this.ieee,
       () => this.sendFrame({ profile: HA_PROFILE, cluster: CLUSTER_ON_OFF, srcEp: 1, dstEp: 1, data: buildZclCommand(this.nextTsn(), on ? 1 : 0) }),
       "on/off command"
     );
     this.readSoon();
-    return { state: on ? "ON" : "OFF" };
+    return latest ? { state: on ? "ON" : "OFF" } : void 0;
   }
 };
 
@@ -6544,7 +6837,7 @@ var Z2io = class extends C4Device {
     try {
       await this.sendText([`0${kind}${seq}`, prop, ...args].join(" "));
     } catch (error) {
-      this.pending.delete(seq);
+      if (!this.pending.delete(seq)) return reply;
       this.log.warning(`Control4 ${this.name}: ${prop} failed: ${error}`);
       return void 0;
     }
@@ -6680,26 +6973,33 @@ var Z2io = class extends C4Device {
     if (!(ch >= 1 && ch <= this.relayCount)) throw new Error(`relay ${ch} is not available in IO mode ${z2ioModeName(this.mode)}`);
     return ch;
   }
+  /** Whether the module did it; undefined when it didn't answer, so it may have. */
   async relay(ch, on) {
     const r = await this.request("s", on ? "c4.z2x.rlc" : "c4.z2x.rlo", [String(ch)]);
-    return r?.status === "000";
+    return r && r.status === "000";
+  }
+  /** End a pulse, trying twice: a contact left closed holds what it drives (a garage door's button). */
+  async release(ch) {
+    return await this.relay(ch, false) === true || await this.relay(ch, false) === true;
   }
   async setValue(key, value, meta) {
     if (/^relay_[12]$/.test(key)) {
       const ch = this.relayChannel(key);
-      let s = String(value).toUpperCase();
-      if (s === "TOGGLE") s = this.relays[ch - 1] ? "OFF" : "ON";
-      if (!await this.relay(ch, s === "ON")) throw new Error(`relay ${ch} did not acknowledge`);
-      return { [key]: s === "ON" ? "ON" : "OFF" };
+      const on = toOnOff(value, () => String(this.state()[key] ?? "OFF").toUpperCase() === "ON");
+      if (!await this.relay(ch, on)) throw new Error(`relay ${ch} did not acknowledge`);
+      return { [key]: on ? "ON" : "OFF" };
     }
     if (/^relay_[12]_pulse$/.test(key)) {
       const ch = this.relayChannel(key);
       const custom = value && typeof value === "object" ? value.pulse_ms : void 0;
       const ms = Math.round(toNumber(custom ?? this.setting("pulse_duration", DEFAULT_PULSE_MS), 100, 5e3));
-      if (!await this.relay(ch, true)) throw new Error(`relay ${ch} did not energise`);
-      await this.sleep(ms);
-      if (!await this.relay(ch, false)) {
-        this.log.warning(`Control4 ${this.name}: relay ${ch} energised but release failed - it may still be on!`);
+      const energised = await this.relay(ch, true);
+      if (energised === false) throw new Error(`relay ${ch} did not energise`);
+      if (energised) await this.sleep(ms);
+      const released = await this.release(ch);
+      if (energised === void 0 && released) throw new Error(`relay ${ch} did not confirm that it energised; it was released`);
+      if (!released) {
+        this.log.warning(`Control4 ${this.name}: relay ${ch} was energised but its release was not confirmed - it may still be on!`);
         throw new Error(`relay ${ch} did not release`);
       }
       return void 0;
@@ -6747,14 +7047,19 @@ var FastTaps = class {
   get pending() {
     return this.taps.size;
   }
+  /** Whether a tap sequence on this key is still open. */
+  counting(key) {
+    return this.taps.has(key);
+  }
   /**
    * Feed one gesture before it is published. A sequence's fast count comes
    * back one of two ways: `emit` fires it when a tap window ends the
    * sequence, and a release that ends it returns it as `fastCount`, which
    * the caller must publish after the release or it is lost. On a device
-   * with no hold (`hasHold` false) a press is known to be a tap at once.
+   * with no hold (`hasHold` false) a press is known to be a tap at once. A
+   * release the button didn't send (`madeUp`) says nothing about whether it does.
    */
-  observe(key, gesture, windowMs, emit, hasHold = true) {
+  observe(key, gesture, windowMs, emit, hasHold = true, madeUp = false) {
     const state = this.taps.get(key);
     const clear = (s2) => {
       if (s2?.timer) clearTimeout(s2.timer);
@@ -6782,7 +7087,7 @@ var FastTaps = class {
       return {};
     }
     if (gesture === "release") {
-      this.releasers.add(key);
+      if (!madeUp) this.releasers.add(key);
       if (state) {
         const knownTapIndex = state.awaitingRelease && state.allTapsKnown ? state.count : void 0;
         state.awaitingRelease = false;
@@ -7173,6 +7478,8 @@ var Runtime = class {
   seedModel(ieee, rawModel) {
     const model = canonicalModel(rawModel);
     if (!modelInfo(model)) throw new Error(`unknown Control4 model '${rawModel}'`);
+    if (!isC4Ieee(ieee.toLowerCase())) throw new Error(`${ieee} is not a Control4 device`);
+    if (!this.host.deviceInfo(ieee.toLowerCase())) throw new Error(`Zigbee2MQTT has no device ${ieee}`);
     this.host.store.setModel(ieee, model);
     this.host.setModel(ieee.toLowerCase(), model);
     this.ensureDevice(ieee);
@@ -7570,12 +7877,16 @@ var Store = class {
   data = { version: 1, models: {}, devices: {}, handoff: { had: {}, profiles: {} } };
   timer;
   lastWritten = "";
+  /** The file on disk couldn't be read or moved aside: nothing is saved over it. */
+  readOnly = false;
   load() {
     if (!this.file) return;
     let text;
     try {
       text = fs.readFileSync(this.file, "utf8");
-    } catch {
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      this.setAside(error);
       return;
     }
     try {
@@ -7590,11 +7901,20 @@ var Store = class {
       };
       this.lastWritten = this.serialize();
     } catch (error) {
-      this.log.warning(`Control4 store ${this.file} unreadable (${error}); kept as .corrupt, starting empty`);
-      try {
-        fs.renameSync(this.file, `${this.file}.corrupt`);
-      } catch {
-      }
+      this.setAside(error);
+    }
+  }
+  /** Keep a file that can't be used as .corrupt and start empty; when it can't be moved either, never write over it. */
+  setAside(error) {
+    const file = this.file;
+    try {
+      fs.renameSync(file, `${file}.corrupt`);
+      this.log.warning(`Control4 store ${file} unreadable (${error}); kept as .corrupt, starting empty`);
+    } catch (moveError) {
+      this.readOnly = true;
+      this.log.error(
+        `Control4 store ${file} unreadable (${error}) and could not be kept as .corrupt (${moveError}): starting empty and saving nothing, so it is not overwritten. Fix the file or its permissions, then restart Zigbee2MQTT`
+      );
     }
   }
   serialize() {
@@ -7615,7 +7935,7 @@ var Store = class {
       clearTimeout(this.timer);
       this.timer = void 0;
     }
-    if (!this.file) return;
+    if (!this.file || this.readOnly) return;
     const text = this.serialize();
     if (text === this.lastWritten) return;
     const tmp = `${this.file}.${process.pid}.tmp`;
@@ -7623,7 +7943,7 @@ var Store = class {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const fd = fs.openSync(tmp, "w");
       try {
-        fs.writeSync(fd, text);
+        fs.writeFileSync(fd, text);
         fs.fsyncSync(fd);
       } finally {
         fs.closeSync(fd);
@@ -7723,7 +8043,7 @@ var Store = class {
 };
 
 // src/core/version.ts
-var VERSION = true ? "0.6.0" : "dev";
+var VERSION = true ? "0.7.0-rc.1" : "dev";
 
 // src/z2m/global.ts
 var RUNTIME_KEY = "__control4_z2m_runtime__";
@@ -8491,12 +8811,16 @@ var Control4Extension = class {
   }
   async handleRequest(action, raw, shared) {
     let message = {};
-    try {
-      message = typeof raw === "string" && raw ? JSON.parse(raw) : {};
-    } catch {
-      message = {};
+    let malformed;
+    if (typeof raw === "string" && raw.trim()) {
+      try {
+        message = JSON.parse(raw);
+        if (!message || typeof message !== "object" || Array.isArray(message)) malformed = "it is not a JSON object";
+      } catch (error) {
+        malformed = error.message;
+      }
+      if (malformed !== void 0) message = {};
     }
-    message = message && typeof message === "object" ? message : {};
     if (shared && (message.devices !== void 0 || message.device !== void 0)) {
       const refs = message.devices === void 0 ? [message.device] : Array.isArray(message.devices) ? message.devices : [message.devices];
       const mine = refs.filter((r) => this.isLocal(r));
@@ -8509,6 +8833,7 @@ var Control4Extension = class {
       return shared ? this.mqtt.publish(`response/${action}`, payload, { baseTopic: SHARED_TOPIC }) : this.mqtt.publish(`bridge/response/control4/${action}`, payload);
     };
     try {
+      if (malformed !== void 0) throw new Error(`the request could not be read: ${malformed}`);
       const result = await this.bridgeRequest(action, message);
       await respond({ status: "ok", data: result ?? {} });
     } catch (error) {
@@ -8553,6 +8878,14 @@ var Control4Extension = class {
         const ieee = this.resolveIeee(msg.device);
         if (!ieee) throw new Error(`unknown device '${msg.device}'`);
         return { model: rt.seedModel(ieee, String(msg.model ?? "")) };
+      }
+      case "press": {
+        const ieee = this.resolveIeee(msg.device);
+        const dev = ieee ? rt.get(ieee) : void 0;
+        if (!dev) throw new Error(`'${msg.device}' is not a Control4 device here`);
+        const gesture = msg.gesture ?? "tap";
+        if (!PRESS_GESTURES.includes(gesture)) throw new Error(`unknown gesture '${gesture}' (use ${PRESS_GESTURES.join(", ")})`);
+        return { published: await dev.pressTap(String(msg.button ?? "")) };
       }
       case "stats":
         return {
