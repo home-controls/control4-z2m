@@ -924,6 +924,8 @@ export class Animator {
         if (!spec.buttons.length) return false;
 
         const wasAnimating = this.animating;
+        /** Buttons the preempted overlay drew and this one doesn't: they go back to the status layer. */
+        let left: number[] = [];
         if (this.overlay) {
             if (spec.priority < this.overlayPriority) {
                 this.engine.log.debug(`Control4 LED [${this.host.name}]: ${spec.effect} (priority ${spec.priority}) refused - ${this.overlayPriority} running`);
@@ -931,6 +933,7 @@ export class Animator {
             }
             this.overlay.cancelled = true; // preempted; it must not restore
             this.overlay = undefined;
+            left = this.overlayButtons.filter((b) => !spec.buttons.includes(b));
         } else if (this.engine.activeCount() >= MAX_ACTIVE_ANIMATIONS) {
             this.engine.log.warning(
                 `Control4 LED [${this.host.name}]: refused ${spec.effect} - ${MAX_ACTIVE_ANIMATIONS} devices already animating (protects the coordinator TX path)`,
@@ -943,6 +946,15 @@ export class Animator {
         this.overlayPriority = spec.priority;
         this.overlayButtons = [...spec.buttons];
         for (const b of spec.buttons) this.painted.add(b);
+        if (left.length) {
+            const status = this.statusFrame();
+            const back: Frame = new Map();
+            for (const b of left) {
+                const colour = status.get(b);
+                if (colour !== undefined) back.set(b, colour);
+            }
+            if (back.size) this.emit(back, true, this.pressed, true);
+        }
         if (!wasAnimating) this.host.onNotifying(true);
         this.runLoop(spec, run, spec.restore);
         return true;

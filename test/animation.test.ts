@@ -146,6 +146,23 @@ describe("kp / dmx animations", () => {
         expect(host.notifying).toEqual([true, false]);
     });
 
+    it("paints the status back on buttons a preempted overlay covered and the new one doesn't (#109)", async () => {
+        const kp = engine.register(host, [0, 1, 2], "kp");
+        await kp.setStatus({buttons: 1, colour: [0, 255, 0]});
+        await tick(300);
+        const spec = {colour2: [0, 0, 0] as [number, number, number], brightness: 100, restore: true};
+        await kp.play({...spec, effect: "solid", buttons: [0], colour: [255, 0, 0], interval: 3000, count: 1, priority: 10});
+        await tick(300);
+        expect(host.sent.at(-1)).toBe("c4.kp.lv 00 ff0000");
+        await kp.play({...spec, effect: "blink", buttons: [1], colour: [0, 0, 255], interval: 500, count: 0, priority: 20});
+        await tick(600_000);
+        const button1 = host.sent.filter((c) => c.startsWith("c4.kp.lv 00 "));
+        expect(button1.at(-1)).toBe("c4.kp.lv 00 00ff00");
+        expect(kp.state().status).toEqual({0: "00ff00"});
+        // Button 2 keeps blinking for the new overlay.
+        expect(new Set(host.sent.filter((c) => c.startsWith("c4.kp.lv 01 ")).slice(-2))).toEqual(new Set(["c4.kp.lv 01 0000ff", "c4.kp.lv 01 000000"]));
+    });
+
     it("writes both colours per slot on dmx", async () => {
         const a = engine.register(host, [0], "dmx");
         await a.play({
