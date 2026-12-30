@@ -1,6 +1,26 @@
 {
   "about": "What Home Assistant automations can rely on from control4-z2m. Written by test/ha-contract.test.ts; do not edit.",
   "sharedTopic": "control4",
+  "deviceEvents": {
+    "topic": "control4/<ieee>/event",
+    "adds": [
+      "event_type"
+    ]
+  },
+  "requests": {
+    "press": {
+      "fields": [
+        "device",
+        "button",
+        "gesture",
+        "transaction"
+      ],
+      "gestures": [
+        "tap"
+      ],
+      "mark": "test"
+    }
+  },
   "gestures": {
     "press": "initial_switch_press",
     "release": "remote_button_short_release",
@@ -3226,5 +3246,357 @@
         ]
       }
     ]
+  },
+  "pressRuns": {
+    "keypad_button_seen_releasing": {
+      "model": "C4-KP3-Z",
+      "request": {
+        "device": "0x000fff00000000e3",
+        "button": "button_1",
+        "gesture": "tap"
+      },
+      "answer": {
+        "status": "ok",
+        "data": {
+          "published": [
+            "button_1_press",
+            "button_1_release",
+            "button_1_tap_known",
+            "button_1_fast_single",
+            "button_1_single"
+          ]
+        }
+      },
+      "at": [
+        0,
+        100,
+        100,
+        550,
+        1700
+      ],
+      "published": [
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-KP3-Z",
+          "action": "button_1_press",
+          "button": "button_1",
+          "gesture": "press",
+          "command": "initial_switch_press",
+          "button_id": 0,
+          "test": true,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-KP3-Z",
+          "action": "button_1_release",
+          "button": "button_1",
+          "gesture": "release",
+          "command": "remote_button_short_release",
+          "button_id": 0,
+          "test": true,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-KP3-Z",
+          "action": "button_1_tap_known",
+          "button": "button_1",
+          "gesture": "tap_known",
+          "command": "remote_button_tap_known",
+          "button_id": 0,
+          "test": true,
+          "tap_index": 1,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-KP3-Z",
+          "action": "button_1_fast_single",
+          "button": "button_1",
+          "gesture": "fast_single",
+          "command": "remote_button_fast_short_press",
+          "button_id": 0,
+          "test": true,
+          "known_taps": true,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-KP3-Z",
+          "action": "button_1_single",
+          "button": "button_1",
+          "gesture": "single",
+          "command": "remote_button_short_press",
+          "button_id": 0,
+          "test": true,
+          "base": "zigbee2mqtt"
+        }
+      ]
+    },
+    "keypad_button_never_seen_releasing": {
+      "model": "C4-KP3-Z",
+      "request": {
+        "device": "0x000fff00000000e3",
+        "button": "button_1",
+        "gesture": "tap"
+      },
+      "answer": {
+        "status": "ok",
+        "data": {
+          "published": [
+            "button_1_press",
+            "button_1_release",
+            "button_1_fast_single",
+            "button_1_single"
+          ]
+        }
+      },
+      "at": [
+        0,
+        100,
+        550,
+        1700
+      ],
+      "published": [
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-KP3-Z",
+          "action": "button_1_press",
+          "button": "button_1",
+          "gesture": "press",
+          "command": "initial_switch_press",
+          "button_id": 0,
+          "test": true,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-KP3-Z",
+          "action": "button_1_release",
+          "button": "button_1",
+          "gesture": "release",
+          "command": "remote_button_short_release",
+          "button_id": 0,
+          "test": true,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-KP3-Z",
+          "action": "button_1_fast_single",
+          "button": "button_1",
+          "gesture": "fast_single",
+          "command": "remote_button_fast_short_press",
+          "button_id": 0,
+          "test": true,
+          "known_taps": false,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-KP3-Z",
+          "action": "button_1_single",
+          "button": "button_1",
+          "gesture": "single",
+          "command": "remote_button_short_press",
+          "button_id": 0,
+          "test": true,
+          "base": "zigbee2mqtt"
+        }
+      ]
+    },
+    "dim1z_paddle_not_driving_its_load": {
+      "model": "C4-DIM1-Z",
+      "request": {
+        "device": "0x000fff00000000e3",
+        "button": "button_1",
+        "gesture": "tap"
+      },
+      "answer": {
+        "status": "ok",
+        "data": {
+          "published": [
+            "button_1_press",
+            "button_1_tap_known",
+            "button_1_fast_single",
+            "button_1_single"
+          ]
+        }
+      },
+      "at": [
+        0,
+        0,
+        550,
+        1700
+      ],
+      "published": [
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-DIM1-Z",
+          "action": "button_1_press",
+          "button": "button_1",
+          "gesture": "press",
+          "command": "initial_switch_press",
+          "button_id": 0,
+          "test": true,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-DIM1-Z",
+          "action": "button_1_tap_known",
+          "button": "button_1",
+          "gesture": "tap_known",
+          "command": "remote_button_tap_known",
+          "button_id": 0,
+          "test": true,
+          "tap_index": 1,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-DIM1-Z",
+          "action": "button_1_fast_single",
+          "button": "button_1",
+          "gesture": "fast_single",
+          "command": "remote_button_fast_short_press",
+          "button_id": 0,
+          "test": true,
+          "known_taps": true,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-DIM1-Z",
+          "action": "button_1_single",
+          "button": "button_1",
+          "gesture": "single",
+          "command": "remote_button_short_press",
+          "button_id": 0,
+          "test": true,
+          "base": "zigbee2mqtt"
+        }
+      ]
+    },
+    "apd120_event_only_half": {
+      "model": "C4-APD120",
+      "request": {
+        "device": "0x000fff00000000e3",
+        "button": "top",
+        "gesture": "tap"
+      },
+      "answer": {
+        "status": "ok",
+        "data": {
+          "published": [
+            "top_press",
+            "top_release",
+            "top_tap_known",
+            "top_fast_single",
+            "top_single"
+          ]
+        }
+      },
+      "at": [
+        0,
+        100,
+        100,
+        550,
+        1700
+      ],
+      "published": [
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-APD120",
+          "action": "top_press",
+          "button": "top",
+          "gesture": "press",
+          "command": "initial_switch_press",
+          "button_id": 1,
+          "test": true,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-APD120",
+          "action": "top_release",
+          "button": "top",
+          "gesture": "release",
+          "command": "remote_button_short_release",
+          "button_id": 1,
+          "test": true,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-APD120",
+          "action": "top_tap_known",
+          "button": "top",
+          "gesture": "tap_known",
+          "command": "remote_button_tap_known",
+          "button_id": 1,
+          "test": true,
+          "tap_index": 1,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-APD120",
+          "action": "top_fast_single",
+          "button": "top",
+          "gesture": "fast_single",
+          "command": "remote_button_fast_short_press",
+          "button_id": 1,
+          "test": true,
+          "known_taps": true,
+          "base": "zigbee2mqtt"
+        },
+        {
+          "ieee": "0x000fff00000000e3",
+          "device": "dev0",
+          "model": "C4-APD120",
+          "action": "top_single",
+          "button": "top",
+          "gesture": "single",
+          "command": "remote_button_short_press",
+          "button_id": 1,
+          "test": true,
+          "base": "zigbee2mqtt"
+        }
+      ]
+    },
+    "apd120_half_driving_its_load": {
+      "model": "C4-APD120",
+      "request": {
+        "device": "0x000fff00000000e3",
+        "button": "top",
+        "gesture": "tap"
+      },
+      "answer": {
+        "status": "error",
+        "data": {},
+        "error": "top drives the device's own load, which a made-up press can't switch"
+      },
+      "at": [],
+      "published": []
+    }
   }
 }

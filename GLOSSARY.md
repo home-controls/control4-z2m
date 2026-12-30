@@ -74,6 +74,10 @@ _Avoid_: Confirmed tap
 **Tap index**:
 The position of a press in its open tap sequence, 1 for the first. Its release carries the same index, even when it comes after the tap window, unless a hold came first, the sequence's fast count is already out, or the release came more than 2 s late. It is counted at the press, before the press is known to be a tap, so a press that turns into a hold has one too, and the hold starts the count again.
 
+**Made-up press**:
+A tap the extension publishes on request (`control4/request/press`) with nobody at the button: the same run of events, each marked `test`. It sends the device nothing, so a button that drives its device's own load can't be pressed this way.
+_Avoid_: Virtual press, simulated tap, fake press
+
 **Tap response**:
 Which event runs a button's single tap under a c4_device automation: the device count (Wait), the fast count (Fast), each known tap (Instant), or Auto, which is Instant for a button with no multi-tap actions and otherwise an early commit toward ON and the fast count toward OFF.
 _Avoid_: Single-tap mode, response mode
@@ -143,7 +147,7 @@ The event fields an instance sends and the dispatcher and blueprints (in control
 _Avoid_: Version, protocol
 
 **Home Assistant contract**:
-Everything Home Assistant automations may rely on from the extension and converter, written to `contract/home-assistant.json` by `test/ha-contract.test.ts`: the models, each model's actions and event types, the `/set` keys, the status problem codes, the **Contract**'s payloads and recorded remote runs. control4-studio pins a copy and checks its blueprints and packages against it.
+Everything Home Assistant automations may rely on from the extension and converter, written to `contract/home-assistant.json` by `test/ha-contract.test.ts`: the models, each model's actions and event types, the `/set` keys, the status problem codes, the **Contract**'s payloads and recorded remote runs and **Made-up presses**. control4-studio pins a copy and checks its blueprints and packages against it.
 _Avoid_: API, schema
 
 **Build**:
