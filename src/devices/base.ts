@@ -15,6 +15,7 @@ import type {Logger} from "../core/log";
 import {buildFrame, hex4, type ParsedFrame, printable, type ZclValue} from "../core/protocol";
 import type {Store} from "../core/store";
 import type {OutFrame} from "../core/transport";
+import type {LedDefaultsResult} from "./ledkeys";
 import {HELD_LOST_MS, MADE_UP_COUNT_MS, MADE_UP_RELEASE_MS, type PressTarget} from "./press";
 
 export type Payload = Record<string, unknown>;
@@ -256,7 +257,7 @@ export abstract class C4Device implements LinkDevice {
     start(_hotLoad = false): void {}
 
     /** LED colour keys, for devices that have them (keypads, dimmers, LED bars). */
-    get ledKeys(): {applyDefaults(): Promise<number>; readonly writer: {forget(): void}} | undefined {
+    get ledKeys(): {applyDefaults(): Promise<LedDefaultsResult>; readonly writer: {forget(): void}} | undefined {
         return undefined;
     }
 

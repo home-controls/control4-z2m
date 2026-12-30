@@ -64,6 +64,12 @@ export function ledModeOf(value: unknown): LedMode {
     throw new Error(`unknown LED mode '${value}' (use one of ${LED_MODE_NAMES.join(", ")})`);
 }
 
+/** What LedKeys.applyDefaults did: how many colour keys it set, and how many are still unset, their writes undelivered. */
+export interface LedDefaultsResult {
+    set: number;
+    missing: number;
+}
+
 /** Shared LED-colour key handling for every device with a LedWriter. */
 export class LedKeys {
     constructor(
@@ -141,26 +147,37 @@ export class LedKeys {
     /**
      * Give a newly paired device its default colours: every slot that has no stored colour
      * is written LED_DEFAULT_COLOUR once (each slot/verb once, even under an all-slots key)
-     * and the keys are stored and published. Returns how many keys were set.
+     * and the keys whose every slot it reached are stored and published (#111): one not
+     * delivered stays unset, so the next call writes it again. A colour someone sets
+     * meanwhile stays. Returns how many keys were set, and how many are still unset.
      */
-    async applyDefaults(): Promise<number> {
-        const unset = this.selects.filter((s) => this.dev.setting<string>(s.key) === undefined);
-        if (!unset.length) return 0;
+    async applyDefaults(): Promise<LedDefaultsResult> {
+        const isUnset = (s: LedSelect) => this.dev.setting<string>(s.key) === undefined;
+        const unset = this.selects.filter(isUnset);
+        if (!unset.length) return {set: 0, missing: 0};
         const written = new Set<string>();
         for (const sel of unset) {
+            if (!isUnset(sel)) continue;
             const todo = sel.slots.filter((slot) => !written.has(`${sel.verb}:${slot}`));
             if (!todo.length) continue;
             await this.writer.apply(todo, sel.verb, LED_DEFAULT_COLOUR);
             for (const slot of todo) written.add(`${sel.verb}:${slot}`);
         }
-        if (!this.dev.alive) return 0;
+        if (!this.dev.alive) return {set: 0, missing: unset.length};
         const out: Payload = {};
+        let missing = 0;
         for (const sel of unset) {
+            if (!isUnset(sel)) continue;
+            if (!this.writer.delivered(sel.slots, sel.verb, LED_DEFAULT_COLOUR)) {
+                missing++;
+                continue;
+            }
             this.dev.saveSetting(sel.key, LED_DEFAULT_COLOUR);
             out[sel.key] = LED_DEFAULT_COLOUR;
         }
-        this.dev.publish(out);
-        return unset.length;
+        const set = Object.keys(out).length;
+        if (set) this.dev.publish(out);
+        return {set, missing};
     }
 
     initialState(): Payload {

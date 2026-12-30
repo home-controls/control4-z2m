@@ -102,6 +102,23 @@ export class LedWriter {
         this.lastSent.clear();
     }
 
+    /**
+     * Every slot's last write of `colour` for `verb` was delivered (a write still on its way,
+     * a fade still drawing or a lost one is not): what a new device's defaults count on (#111).
+     * One left out because a status colour has the LED counts too: the clear paints it.
+     */
+    delivered(slots: number[], verb: LedVerb, colour: unknown): boolean {
+        const hex = this.scaled(colour);
+        const idle = verb === "idle";
+        const landed = (slot: number, param: string) => {
+            const key = `${slot}:${param}`;
+            return this.lastSent.get(key) === hex && !this.queued.has(key) && !this.fading.has(key);
+        };
+        if (this.protocol === "dm") return this.covered(slots[0] ?? 0) || landed(slots[0] ?? 0, idle ? "f" : "o");
+        if (this.protocol === "dmx") return slots.every((i) => (idle ? this.covered(i) || landed(i, "04") : landed(i, "03")));
+        return slots.every((i) => (idle ? landed(i, "lf") && (this.covered(i) || landed(i, "lv")) : landed(i, "lo")));
+    }
+
     /** Already showing `hex` (or a write of it is on its way) and not mid-fade: a write would change nothing. */
     private unchanged(key: string, hex: string): boolean {
         return (this.queued.get(key) ?? this.lastSent.get(key)) === hex && !this.fading.has(key);
