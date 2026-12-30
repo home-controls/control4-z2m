@@ -7,7 +7,7 @@
 
 import {clickGesture, FAN_BUTTONS, type Gesture, POWER_KEYS} from "../core/constants";
 import {hex2, type ParsedFrame, parseHex} from "../core/protocol";
-import {C4Device, type Payload, type SetMeta, toNumber} from "./base";
+import {C4Device, type Payload, type SetMeta, toNumber, toOnOff} from "./base";
 import {LED_CLUSTER_COMMANDS, type LedKeys, ledClusterCommand} from "./ledkeys";
 import {AMB_PROPERTY, type AmbientSensor, type PowerSensor, PWR_PROPERTY} from "./sensors";
 
@@ -138,18 +138,23 @@ export class Fan extends DmxDevice {
 
     /** Transition-time params (as the Director provisions) and the speed LEDs. */
     async provision(): Promise<void> {
+        let lost = 0;
         for (let i = 1; i <= 6; i++) {
-            await this.trySet(`c4.dm.tv 00 ${hex2(i)} 00`);
+            if (!(await this.trySet(`c4.dm.tv 00 ${hex2(i)} 00`))) lost++;
             await this.sleep(50);
         }
         // Each button LED follows one speed: btn 0 -> behaviour 7 (high) ... btn 4 -> 3 (off).
         for (let btn = 0; btn <= 4; btn++) {
             for (const cmd of [`c4.dmx.led ${hex2(btn)} 00 00`, `c4.dmx.led ${hex2(btn)} 01 ${hex2(7 - btn)}`, `c4.dmx.led ${hex2(btn)} 02 00`]) {
-                await this.trySet(cmd);
+                if (!(await this.trySet(cmd))) lost++;
                 await this.sleep(50);
             }
         }
         if (!this.alive) return;
+        if (lost) {
+            this.log.info(`Control4 ${this.name}: ${lost} frames of the fan's set-up were not delivered; it is set up again at the next start`);
+            return;
+        }
         this.saveSetting(FAN_PROVISIONED_KEY, true);
         this.log.info(`Control4 ${this.name}: fan provisioned (ramps + speed LEDs)`);
     }
@@ -177,13 +182,11 @@ export class Fan extends DmxDevice {
         if (key === "state" || key === "speed") {
             const msg = meta.message;
             let speed: number;
-            if (msg.speed !== undefined) speed = Math.round(toNumber(msg.speed, 0, 4));
+            if (msg.speed !== undefined && msg.speed !== null) speed = Math.round(toNumber(msg.speed, 0, 4));
             else {
-                let s = String(msg.state ?? value).toUpperCase();
-                if (s === "TOGGLE") s = String(this.state().state ?? "OFF").toUpperCase() === "ON" ? "OFF" : "ON";
-                speed = s === "ON" ? Number(this.setting<number>("last_speed", 4)) || 4 : 0;
+                speed = toOnOff(msg.state ?? value, () => this.isOn()) ? Number(this.setting<number>("last_speed", 4)) || 4 : 0;
             }
-            await this.ctx.link.sendWithRecovery(this.ieee, () => this.set(`c4.dmx.fsc 00 ${hex2(speed)}`), "fan command");
+            if (!(await this.ctx.link.sendWithRecovery(this.ieee, () => this.set(`c4.dmx.fsc 00 ${hex2(speed)}`), "fan command"))) return undefined;
             if (speed > 0) this.saveSetting("last_speed", speed);
             return speed > 0 ? {state: "ON", speed} : {state: "OFF"};
         }

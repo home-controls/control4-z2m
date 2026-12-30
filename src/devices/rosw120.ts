@@ -14,7 +14,7 @@
 import {HA_PROFILE} from "../core/constants";
 import type {StateReadResult} from "../core/link";
 import {buildZclCommand, CLUSTER_ON_OFF, parseHex} from "../core/protocol";
-import type {Payload, SetMeta} from "./base";
+import {type Payload, type SetMeta, toOnOff} from "./base";
 import {DmxDevice} from "./dmx";
 
 /** How long after a command or a tap its state is read back: it reports nothing itself. */
@@ -78,16 +78,14 @@ export class Rosw120 extends DmxDevice {
 
     override async setValue(key: string, value: unknown, meta: SetMeta): Promise<Payload | undefined> {
         if (key !== "state") return super.setValue(key, value, meta);
-        let s = String(value).toUpperCase();
-        if (s === "TOGGLE") s = this.isOn() ? "OFF" : "ON";
-        const on = s === "ON";
+        const on = toOnOff(value, () => this.isOn());
         // 0x11: cluster-specific, no default response (it never sends one).
-        await this.ctx.link.sendWithRecovery(
+        const latest = await this.ctx.link.sendWithRecovery(
             this.ieee,
             () => this.sendFrame({profile: HA_PROFILE, cluster: CLUSTER_ON_OFF, srcEp: 1, dstEp: 1, data: buildZclCommand(this.nextTsn(), on ? 0x01 : 0x00)}),
             "on/off command",
         );
         this.readSoon();
-        return {state: on ? "ON" : "OFF"};
+        return latest ? {state: on ? "ON" : "OFF"} : undefined;
     }
 }

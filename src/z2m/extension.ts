@@ -877,13 +877,18 @@ export default class Control4Extension {
     }
 
     private async handleRequest(action: string, raw: unknown, shared: boolean): Promise<void> {
+        // An empty request means every keypad; one that can't be read must not come to mean that too.
         let message: Any = {};
-        try {
-            message = typeof raw === "string" && raw ? JSON.parse(raw) : {};
-        } catch {
-            message = {};
+        let malformed: string | undefined;
+        if (typeof raw === "string" && raw.trim()) {
+            try {
+                message = JSON.parse(raw);
+                if (!message || typeof message !== "object" || Array.isArray(message)) malformed = "it is not a JSON object";
+            } catch (error) {
+                malformed = (error as Error).message;
+            }
+            if (malformed !== undefined) message = {};
         }
-        message = message && typeof message === "object" ? message : {};
         if (shared && (message.devices !== undefined || message.device !== undefined)) {
             // Act on this instance's share only; stay silent when none of it is ours.
             const refs: unknown[] = message.devices === undefined ? [message.device] : Array.isArray(message.devices) ? message.devices : [message.devices];
@@ -899,6 +904,7 @@ export default class Control4Extension {
                 : this.mqtt.publish(`bridge/response/control4/${action}`, payload);
         };
         try {
+            if (malformed !== undefined) throw new Error(`the request could not be read: ${malformed}`);
             const result = await this.bridgeRequest(action, message);
             await respond({status: "ok", data: result ?? {}});
         } catch (error) {

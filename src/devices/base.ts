@@ -64,6 +64,9 @@ export abstract class C4Device implements LinkDevice {
     private sleepers = new Set<() => void>();
     protected stopped = false;
     private captureUntil = 0;
+    /** The place of each setting's latest save in this handler's order of saves. */
+    private settingWrites = new Map<string, number>();
+    private settingWriteCount = 0;
     /** False for a device whose buttons never report a hold: its press is known to be a tap at once. */
     protected readonly hasHold: boolean = true;
 
@@ -170,8 +173,19 @@ export abstract class C4Device implements LinkDevice {
     }
 
     saveSetting(key: string, value: unknown): void {
+        this.settingWrites.set(key, ++this.settingWriteCount);
         // biome-ignore lint/suspicious/noExplicitAny: JSON value
         this.ctx.store.set(this.ieee, key, value as any);
+    }
+
+    /** A mark for settingWrittenSince: now, in this device's order of saved settings. */
+    protected settingMark(): number {
+        return this.settingWriteCount;
+    }
+
+    /** Whether the setting was saved after `mark`: a slow read of the device started then must not undo it. */
+    protected settingWrittenSince(mark: number, key: string): boolean {
+        return (this.settingWrites.get(key) ?? 0) > mark;
     }
 
     option(key: string): unknown {
@@ -490,8 +504,22 @@ export function toBool(value: unknown): boolean {
     return s === "on" || s === "true" || s === "1" || s === "yes";
 }
 
+/** A number, or text that is one, held to min..max. Anything else throws: null, "" and true would count as 0, 0 and 1. */
 export function toNumber(value: unknown, min: number, max: number): number {
-    const n = Number(value);
+    const n = typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : Number.NaN;
     if (!Number.isFinite(n)) throw new Error(`'${value}' is not a number`);
     return Math.max(min, Math.min(max, n));
+}
+
+/**
+ * Whether a /set `state` asks for on: ON, OFF or TOGGLE in any case, or a boolean. Anything
+ * else throws: a value nobody meant as "on" must not light a fireplace, nor one switch it off.
+ */
+export function toOnOff(value: unknown, isOn: () => boolean): boolean {
+    if (typeof value === "boolean") return value;
+    const s = typeof value === "string" ? value.trim().toUpperCase() : "";
+    if (s === "ON") return true;
+    if (s === "OFF") return false;
+    if (s === "TOGGLE") return !isOn();
+    throw new Error(`state '${value}' is not ON, OFF or TOGGLE`);
 }
