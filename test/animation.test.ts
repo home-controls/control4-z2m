@@ -1,6 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {AnimationEngine, type Animator, type AnimatorHost, DM_STEP_PER_LED, MIN_INTERVAL, PULSE_GAMMA, parseColour, TxPump} from "../src/core/animation";
-import {Rig, silent, tick} from "./rig";
+import {captureLogger, Rig, silent, tick} from "./rig";
 
 class Host implements AnimatorHost {
     ieee = "0x000fff00000000d1";
@@ -74,6 +74,7 @@ describe("colours", () => {
         expect(parseColour("ff8800")).toEqual([255, 136, 0]);
         expect(parseColour([1, 2, 300])).toEqual([1, 2, 255]);
         expect(parseColour(11)).toEqual([0, 0, 255]);
+        for (const blank of [null, "", "red"]) expect(() => parseColour([blank, 0, 0])).toThrow(/needs numbers/);
         expect(() => parseColour("nope")).toThrow();
     });
 
@@ -206,6 +207,29 @@ describe("kp / dmx animations", () => {
         await kp.setStatus({buttons: 1, colour: [0, 0, 255], pressed: [255, 0, 0]});
         await tick(300);
         expect(h2.sent).toEqual(["c4.kp.lv 00 0000ff", "c4.kp.lo 00 ff0000"]);
+    });
+
+    it("logs an effect that throws, and leaves no unhandled rejection", async () => {
+        const log = captureLogger();
+        const a = new AnimationEngine(engine.tx, log).register(host, [0], "dmx");
+        Object.defineProperty(host, "alive", {
+            get: () => {
+                throw new Error("host gone");
+            },
+        });
+        await a.play({
+            effect: "blink",
+            buttons: [0],
+            colour: [255, 0, 0],
+            colour2: [0, 0, 0],
+            interval: 1000,
+            count: 0,
+            brightness: 100,
+            priority: 10,
+            restore: true,
+        });
+        await tick(100);
+        expect(log.lines).toContainEqual(expect.stringMatching(/^warning: .*blink stopped: Error: host gone/));
     });
 
     it("keeps status colours on buttons outside the overlay", async () => {

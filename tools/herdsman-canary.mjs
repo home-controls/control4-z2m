@@ -60,12 +60,17 @@ async function resolveTarget() {
 /**
  * Run a command in the repo, its arguments as a list (no shell, so nothing in them is interpreted),
  * streaming its output and keeping a copy. Windows needs a shell to start npm and npx; every argument
- * that came from outside has passed SAFE_REF / SAFE_VERSION by then.
+ * that came from outside has passed SAFE_REF / SAFE_VERSION by then. Node itself needs none, and through
+ * one its usual path ("C:\Program Files\...") would be split at the space.
  */
 function run(file, args) {
     return new Promise((resolve) => {
         console.log(`\n$ ${[file, ...args].join(" ")}`);
-        const child = spawn(file, args, {cwd: root, shell: process.platform === "win32", env: {...process.env, FORCE_COLOR: "0", NO_COLOR: "1"}});
+        const child = spawn(file, args, {
+            cwd: root,
+            shell: process.platform === "win32" && file !== process.execPath,
+            env: {...process.env, FORCE_COLOR: "0", NO_COLOR: "1"},
+        });
         let output = "";
         const take = (chunk) => {
             output += chunk;

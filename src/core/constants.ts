@@ -31,11 +31,11 @@ export const GENERIC_MODEL = "C4-Zigbee";
 
 /**
  * The contract: the event fields an instance sends on control4/event, which the
- * dispatcher and blueprint read (test/fixtures/control4-event.json). Raise it
- * when a field is added, dropped or changes meaning; test/status.test.ts holds
- * each number to its fields.
+ * dispatcher and blueprint read (test/fixtures/control4-event.json, and the
+ * press runs in contract/home-assistant.json). Raise it when a field is added,
+ * dropped or changes meaning; test/status.test.ts holds each number to its fields.
  */
-export const CONTRACT = 1;
+export const CONTRACT = 2;
 
 // ZCL attributes in the EP2 check-in (network profile, cluster 0x0001).
 export const ATTR_LEVEL = 0x0000;
