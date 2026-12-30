@@ -1,4 +1,4 @@
-// control4-z2m 0.7.0-rc.1 - Zigbee2MQTT external extension
+// control4-z2m 0.7.0-rc.2 - Zigbee2MQTT external extension
 // Generated from src/ by tools/build.mjs - edit the TypeScript, not this file.
 
 
@@ -709,6 +709,22 @@ var LedWriter = class {
   forget() {
     this.lastSent.clear();
   }
+  /**
+   * Every slot's last write of `colour` for `verb` was delivered (a write still on its way,
+   * a fade still drawing or a lost one is not): what a new device's defaults count on (#111).
+   * One left out because a status colour has the LED counts too: the clear paints it.
+   */
+  delivered(slots, verb, colour) {
+    const hex = this.scaled(colour);
+    const idle = verb === "idle";
+    const landed = (slot, param) => {
+      const key = `${slot}:${param}`;
+      return this.lastSent.get(key) === hex && !this.queued.has(key) && !this.fading.has(key);
+    };
+    if (this.protocol === "dm") return this.covered(slots[0] ?? 0) || landed(slots[0] ?? 0, idle ? "f" : "o");
+    if (this.protocol === "dmx") return slots.every((i) => idle ? this.covered(i) || landed(i, "04") : landed(i, "03"));
+    return slots.every((i) => idle ? landed(i, "lf") && (this.covered(i) || landed(i, "lv")) : landed(i, "lo"));
+  }
   /** Already showing `hex` (or a write of it is on its way) and not mid-fade: a write would change nothing. */
   unchanged(key, hex) {
     return (this.queued.get(key) ?? this.lastSent.get(key)) === hex && !this.fading.has(key);
@@ -1160,6 +1176,12 @@ var Animator = class {
    * a start does not repaint LEDs the next led_status call puts back.
    */
   painted = /* @__PURE__ */ new Set();
+  /**
+   * Buttons an animation with `restore: false` left on its last frame (#110). The status
+   * layer, a status effect included, paints around them until a led_status or another
+   * animation names them again, a press wipes that frame, or a refresh repaints everything.
+   */
+  frozen = /* @__PURE__ */ new Set();
   /** kp / dmx: the colour a status button shows while pressed (else the status colour). */
   pressed = /* @__PURE__ */ new Map();
   deferTimer;
@@ -1539,16 +1561,23 @@ var Animator = class {
     if (this.protocol === "dmx" && (this.borrowed.has(btn) || this.dmxMode(btn) === "follow_load")) return "stored";
     return hexRgb(this.host.idleHex(btn));
   }
+  /** A led_status or an animation names these buttons: the status layer paints them from now on, last frame or not. */
+  takeBack(buttons) {
+    for (const b of buttons) {
+      this.painted.add(b);
+      this.frozen.delete(b);
+    }
+  }
   /** Status colours of the buttons painted since the start (their idle colour when they have none). */
   statusFrame() {
     const f = /* @__PURE__ */ new Map();
-    for (const b of this.buttons) if (this.painted.has(b)) f.set(b, this.status.get(b) ?? this.fallback(b));
+    for (const b of this.buttons) if (this.painted.has(b) && !this.frozen.has(b)) f.set(b, this.status.get(b) ?? this.fallback(b));
     return f;
   }
   async setStatus(options) {
     const brightness = options.brightness ?? 100;
     const targets = this.resolveButtons(options.buttons);
-    for (const b of targets) this.painted.add(b);
+    this.takeBack(targets);
     this.healTries = 0;
     if (options.clear) {
       for (const b of targets) {
@@ -1624,6 +1653,7 @@ var Animator = class {
   }
   async refresh() {
     this.lastSent.clear();
+    this.frozen.clear();
     this.healTries = 0;
     await this.applyStatus(true);
   }
@@ -1639,6 +1669,7 @@ var Animator = class {
   repaintPressed(btn) {
     if (this.protocol !== "kp" || !this.buttons.includes(btn) || !this.painted.has(btn)) return;
     if (this.animating && this.overlayButtons.includes(btn)) return;
+    if (this.frozen.delete(btn)) this.lastSent.delete(btn);
     if (this.statusEffect?.buttons.includes(btn)) return;
     const colour = this.statusFrame().get(btn);
     if (colour === void 0) return;
@@ -1673,7 +1704,7 @@ var Animator = class {
     this.overlay = run;
     this.overlayPriority = spec.priority;
     this.overlayButtons = [...spec.buttons];
-    for (const b of spec.buttons) this.painted.add(b);
+    this.takeBack(spec.buttons);
     if (left.length) {
       const status = this.statusFrame();
       const back = /* @__PURE__ */ new Map();
@@ -1688,6 +1719,12 @@ var Animator = class {
     return true;
   }
   async stop(restore = true) {
+    const run = this.halt();
+    if (restore) await this.applyStatus(true);
+    else if (run) await this.freeze();
+  }
+  /** Ends the overlay without painting anything; `dispose` (a device going away) ends the status effect too. */
+  halt(dispose = false) {
     const run = this.overlay;
     this.overlay = void 0;
     this.overlayPriority = -1;
@@ -1695,7 +1732,16 @@ var Animator = class {
       run.cancelled = true;
       this.host.onNotifying(false);
     }
-    if (restore) await this.applyStatus(true);
+    if (dispose) this.cancelStatus();
+    return run;
+  }
+  /**
+   * An overlay ended without restoring: its buttons stay on its last frame, and the status
+   * layer (a status effect included) goes on around them (#110).
+   */
+  async freeze() {
+    for (const b of this.overlayButtons) this.frozen.add(b);
+    await this.applyStatus();
   }
   /** Run an effect in the background; what it throws is logged, never left as an unhandled rejection. */
   runLoop(spec, run, restore, mergeStatus = false) {
@@ -1714,7 +1760,7 @@ var Animator = class {
           let out = f;
           if (mergeStatus) {
             out = this.statusFrame();
-            for (const [b, c] of f) out.set(b, c);
+            for (const [b, c] of f) if (!this.frozen.has(b)) out.set(b, c);
           }
           this.emit(out, false, mergeStatus ? this.pressedOutside(f) : void 0);
           await sleep(spec.interval);
@@ -1730,6 +1776,7 @@ var Animator = class {
         this.overlayPriority = -1;
         this.host.onNotifying(false);
         if (restore) await this.applyStatus(true);
+        else await this.freeze();
       }
     }
   }
@@ -1758,7 +1805,7 @@ var AnimationEngine = class {
     const a = this.animators.get(ieee);
     if (a) {
       a.cancelHeal();
-      void a.stop(false);
+      a.halt(true);
     }
     this.animators.delete(ieee);
   }
@@ -3924,26 +3971,37 @@ var LedKeys = class {
   /**
    * Give a newly paired device its default colours: every slot that has no stored colour
    * is written LED_DEFAULT_COLOUR once (each slot/verb once, even under an all-slots key)
-   * and the keys are stored and published. Returns how many keys were set.
+   * and the keys whose every slot it reached are stored and published (#111): one not
+   * delivered stays unset, so the next call writes it again. A colour someone sets
+   * meanwhile stays. Returns how many keys were set, and how many are still unset.
    */
   async applyDefaults() {
-    const unset = this.selects.filter((s) => this.dev.setting(s.key) === void 0);
-    if (!unset.length) return 0;
+    const isUnset = (s) => this.dev.setting(s.key) === void 0;
+    const unset = this.selects.filter(isUnset);
+    if (!unset.length) return { set: 0, missing: 0 };
     const written = /* @__PURE__ */ new Set();
     for (const sel of unset) {
+      if (!isUnset(sel)) continue;
       const todo = sel.slots.filter((slot) => !written.has(`${sel.verb}:${slot}`));
       if (!todo.length) continue;
       await this.writer.apply(todo, sel.verb, LED_DEFAULT_COLOUR);
       for (const slot of todo) written.add(`${sel.verb}:${slot}`);
     }
-    if (!this.dev.alive) return 0;
+    if (!this.dev.alive) return { set: 0, missing: unset.length };
     const out = {};
+    let missing = 0;
     for (const sel of unset) {
+      if (!isUnset(sel)) continue;
+      if (!this.writer.delivered(sel.slots, sel.verb, LED_DEFAULT_COLOUR)) {
+        missing++;
+        continue;
+      }
       this.dev.saveSetting(sel.key, LED_DEFAULT_COLOUR);
       out[sel.key] = LED_DEFAULT_COLOUR;
     }
-    this.dev.publish(out);
-    return unset.length;
+    const set = Object.keys(out).length;
+    if (set) this.dev.publish(out);
+    return { set, missing };
   }
   initialState() {
     const out = {};
@@ -7196,6 +7254,7 @@ var TrafficWatch = class {
 
 // src/core/runtime.ts
 var LED_DEFAULTS_RETRY = 5e3;
+var LED_DEFAULTS_AGAIN = [6e4, 3e5, 9e5, 18e5];
 var IDENTITY_RETRIES = [3e3, 1e4];
 var REDISCOVER_DEVICE_GAP = 30 * 6e4;
 var REDISCOVER_INSTANCE_GAP = 15e3;
@@ -7414,16 +7473,28 @@ var Runtime = class {
    */
   scheduleLedDefaults(dev) {
     if (!dev.ledKeys || this.host.store.get(dev.ieee, LED_DEFAULTS_KEY) !== void 0) return;
+    let tries = 0;
+    let written = 0;
     const apply = async () => {
       if (this.host.store.get(dev.ieee, LED_DEFAULTS_KEY) !== void 0) return;
       if (this.host.handoffPending?.(dev.ieee)) {
         dev.after(LED_DEFAULTS_RETRY, apply);
         return;
       }
-      const n = await dev.ledKeys?.applyDefaults();
+      const result = await dev.ledKeys?.applyDefaults();
       if (!dev.alive) return;
+      written += result?.set ?? 0;
+      if (result?.missing) {
+        const delay = LED_DEFAULTS_AGAIN[tries++];
+        if (delay !== void 0) dev.after(delay, apply);
+        else
+          this.log.warning(
+            `Control4: ${dev.name} is new, but ${result.missing} of its default LED colours were not delivered; they are tried again at the next start`
+          );
+        return;
+      }
       this.host.store.set(dev.ieee, LED_DEFAULTS_KEY, LED_DEFAULT_COLOUR);
-      if (n) this.log.info(`Control4: ${dev.name} is new; its ${n} LED colours start as ${LED_DEFAULT_COLOUR}`);
+      if (written) this.log.info(`Control4: ${dev.name} is new; its ${written} LED colours start as ${LED_DEFAULT_COLOUR}`);
     };
     dev.after(2e4 + Math.random() * 1e4, apply);
   }
@@ -8043,7 +8114,7 @@ var Store = class {
 };
 
 // src/core/version.ts
-var VERSION = true ? "0.7.0-rc.1" : "dev";
+var VERSION = true ? "0.7.0-rc.2" : "dev";
 
 // src/z2m/global.ts
 var RUNTIME_KEY = "__control4_z2m_runtime__";
