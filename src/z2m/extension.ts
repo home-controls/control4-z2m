@@ -33,6 +33,7 @@
  * Bridge requests: <base>/bridge/request/control4/<action>
  *   led_effect | led_status | led_stop | led_refresh   {devices?: [...], ...}
  *   set_model  {device, model}      stats  {}      republish  {}
+ *   press  {device, button, gesture?: "tap"}   a made-up tap, its events marked `test`
  */
 
 import path from "node:path";
@@ -59,6 +60,7 @@ import {Runtime, type RuntimeHost} from "../core/runtime";
 import {type Json, type Profile, Store} from "../core/store";
 import {EmberTransport, EzspTransport, type Transport} from "../core/transport";
 import {VERSION} from "../core/version";
+import {PRESS_GESTURES} from "../devices/press";
 import {remoteEventType} from "../devices/remote";
 import {CONVERTER_KEY, type ConverterInfo, HOT_LOAD_KEY, RUNTIME_API, RUNTIME_KEY} from "./global";
 import {discoveryConfigs, type InstanceStatus, problemsOf, STATUS_INTERVAL} from "./status";
@@ -877,13 +879,18 @@ export default class Control4Extension {
     }
 
     private async handleRequest(action: string, raw: unknown, shared: boolean): Promise<void> {
+        // An empty request means every keypad; one that can't be read must not come to mean that too.
         let message: Any = {};
-        try {
-            message = typeof raw === "string" && raw ? JSON.parse(raw) : {};
-        } catch {
-            message = {};
+        let malformed: string | undefined;
+        if (typeof raw === "string" && raw.trim()) {
+            try {
+                message = JSON.parse(raw);
+                if (!message || typeof message !== "object" || Array.isArray(message)) malformed = "it is not a JSON object";
+            } catch (error) {
+                malformed = (error as Error).message;
+            }
+            if (malformed !== undefined) message = {};
         }
-        message = message && typeof message === "object" ? message : {};
         if (shared && (message.devices !== undefined || message.device !== undefined)) {
             // Act on this instance's share only; stay silent when none of it is ours.
             const refs: unknown[] = message.devices === undefined ? [message.device] : Array.isArray(message.devices) ? message.devices : [message.devices];
@@ -899,6 +906,7 @@ export default class Control4Extension {
                 : this.mqtt.publish(`bridge/response/control4/${action}`, payload);
         };
         try {
+            if (malformed !== undefined) throw new Error(`the request could not be read: ${malformed}`);
             const result = await this.bridgeRequest(action, message);
             await respond({status: "ok", data: result ?? {}});
         } catch (error) {
@@ -947,6 +955,14 @@ export default class Control4Extension {
                 const ieee = this.resolveIeee(msg.device);
                 if (!ieee) throw new Error(`unknown device '${msg.device}'`);
                 return {model: rt.seedModel(ieee, String(msg.model ?? ""))};
+            }
+            case "press": {
+                const ieee = this.resolveIeee(msg.device);
+                const dev = ieee ? rt.get(ieee) : undefined;
+                if (!dev) throw new Error(`'${msg.device}' is not a Control4 device here`);
+                const gesture = msg.gesture ?? "tap";
+                if (!PRESS_GESTURES.includes(gesture)) throw new Error(`unknown gesture '${gesture}' (use ${PRESS_GESTURES.join(", ")})`);
+                return {published: await dev.pressTap(String(msg.button ?? ""))};
             }
             case "stats":
                 return {

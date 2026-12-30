@@ -1,6 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {AnimationEngine, type Animator, type AnimatorHost, DM_STEP_PER_LED, MIN_INTERVAL, PULSE_GAMMA, parseColour, TxPump} from "../src/core/animation";
-import {Rig, silent, tick} from "./rig";
+import {captureLogger, Rig, silent, tick} from "./rig";
 
 class Host implements AnimatorHost {
     ieee = "0x000fff00000000d1";
@@ -74,6 +74,7 @@ describe("colours", () => {
         expect(parseColour("ff8800")).toEqual([255, 136, 0]);
         expect(parseColour([1, 2, 300])).toEqual([1, 2, 255]);
         expect(parseColour(11)).toEqual([0, 0, 255]);
+        for (const blank of [null, "", "red"]) expect(() => parseColour([blank, 0, 0])).toThrow(/needs numbers/);
         expect(() => parseColour("nope")).toThrow();
     });
 
@@ -145,6 +146,23 @@ describe("kp / dmx animations", () => {
         expect(host.notifying).toEqual([true, false]);
     });
 
+    it("paints the status back on buttons a preempted overlay covered and the new one doesn't (#109)", async () => {
+        const kp = engine.register(host, [0, 1, 2], "kp");
+        await kp.setStatus({buttons: 1, colour: [0, 255, 0]});
+        await tick(300);
+        const spec = {colour2: [0, 0, 0] as [number, number, number], brightness: 100, restore: true};
+        await kp.play({...spec, effect: "solid", buttons: [0], colour: [255, 0, 0], interval: 3000, count: 1, priority: 10});
+        await tick(300);
+        expect(host.sent.at(-1)).toBe("c4.kp.lv 00 ff0000");
+        await kp.play({...spec, effect: "blink", buttons: [1], colour: [0, 0, 255], interval: 500, count: 0, priority: 20});
+        await tick(600_000);
+        const button1 = host.sent.filter((c) => c.startsWith("c4.kp.lv 00 "));
+        expect(button1.at(-1)).toBe("c4.kp.lv 00 00ff00");
+        expect(kp.state().status).toEqual({0: "00ff00"});
+        // Button 2 keeps blinking for the new overlay.
+        expect(new Set(host.sent.filter((c) => c.startsWith("c4.kp.lv 01 ")).slice(-2))).toEqual(new Set(["c4.kp.lv 01 0000ff", "c4.kp.lv 01 000000"]));
+    });
+
     it("writes both colours per slot on dmx", async () => {
         const a = engine.register(host, [0], "dmx");
         await a.play({
@@ -189,6 +207,29 @@ describe("kp / dmx animations", () => {
         await kp.setStatus({buttons: 1, colour: [0, 0, 255], pressed: [255, 0, 0]});
         await tick(300);
         expect(h2.sent).toEqual(["c4.kp.lv 00 0000ff", "c4.kp.lo 00 ff0000"]);
+    });
+
+    it("logs an effect that throws, and leaves no unhandled rejection", async () => {
+        const log = captureLogger();
+        const a = new AnimationEngine(engine.tx, log).register(host, [0], "dmx");
+        Object.defineProperty(host, "alive", {
+            get: () => {
+                throw new Error("host gone");
+            },
+        });
+        await a.play({
+            effect: "blink",
+            buttons: [0],
+            colour: [255, 0, 0],
+            colour2: [0, 0, 0],
+            interval: 1000,
+            count: 0,
+            brightness: 100,
+            priority: 10,
+            restore: true,
+        });
+        await tick(100);
+        expect(log.lines).toContainEqual(expect.stringMatching(/^warning: .*blink stopped: Error: host gone/));
     });
 
     it("keeps status colours on buttons outside the overlay", async () => {

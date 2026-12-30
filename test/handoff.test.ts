@@ -30,6 +30,8 @@ class Instance {
     readonly settled: {ieee: string; name: string | undefined; evicted: boolean}[] = [];
     /** Drop this instance's messages instead of sending them (a lost publish). */
     mute: HandoffStep[] = [];
+    /** Runs while this instance evicts a record. */
+    onEvict: (() => void) | undefined;
     readonly handoff: Handoff;
 
     constructor(readonly base: string) {
@@ -53,6 +55,7 @@ class Instance {
             },
             evict: async (ieee) => {
                 this.evicted.push(ieee);
+                this.onEvict?.();
                 this.records.delete(ieee);
                 this.handoff.left(ieee); // Zigbee2MQTT reports the removal
             },
@@ -127,6 +130,26 @@ describe("handoff", () => {
         expect(b.handoff.pending(KP)).toBe(false);
     });
 
+    it("takes the saved settings when the device left once before its join here was complete", async () => {
+        aHadIt(Date.now() - 60_000);
+        b.handoff.left(KP); // paired, then gone before its interview
+        await vi.advanceTimersByTimeAsync(3_000);
+        b.join(KP);
+        await settle();
+        expect(b.store.get(KP, "button_1_idle_color")).toBe("blue");
+        expect(b.store.model(KP)).toBe("KPZ-3B1");
+    });
+
+    it("takes them when it joins again while the first join's offers are still coming in", async () => {
+        aHadIt(Date.now() - 60_000);
+        b.join(KP);
+        await vi.advanceTimersByTimeAsync(2_000);
+        b.join(KP);
+        await settle();
+        expect(b.store.get(KP, "button_1_idle_color")).toBe("blue");
+        expect(b.settled.at(-1)).toMatchObject({name: "Keypad A"});
+    });
+
     it("runs on every join: the received settings replace a ZHA-era entry, and a value written since the join survives", async () => {
         aHadIt();
         // `b` holds a copy from the ZHA import, and never had the device itself.
@@ -185,6 +208,17 @@ describe("handoff", () => {
         c.join(KP);
         await settle();
         expect(a.sent("offer")).toHaveLength(1);
+    });
+
+    it("leaves the saved settings alone when it stops during the eviction (a hot-load)", async () => {
+        aHadIt();
+        a.onEvict = () => a.handoff.stop();
+        b.join(KP);
+        await settle();
+        expect(a.evicted).toEqual([KP]);
+        expect(a.store.model(KP)).toBe("KPZ-3B1");
+        expect(a.store.get(KP, "button_1_idle_color")).toBe("blue");
+        expect(a.sent("done")).toEqual([]);
     });
 
     it("acks again when a done is lost, and still settles", async () => {

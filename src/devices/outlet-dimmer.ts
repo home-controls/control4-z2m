@@ -13,7 +13,8 @@
 import {OUTLET_BUTTONS} from "../core/constants";
 import type {StateReadResult} from "../core/link";
 import {hex2, hex4, lastValue, parseHex, pctToBrightness} from "../core/protocol";
-import {type Payload, type SetMeta, toNumber} from "./base";
+import type {Payload, SetMeta} from "./base";
+import {LEVEL_SETTLE, lightRequest} from "./dimming";
 import {OUTLET_ENDPOINTS} from "./dm";
 import {DmxDevice} from "./dmx";
 
@@ -26,6 +27,8 @@ export const lastLevelKey = (ep: string) => `last_level_${ep}`;
 
 export class OutletDimmer extends DmxDevice {
     protected readonly buttons = OUTLET_BUTTONS;
+    /** Each outlet's reported level waiting to settle before it is remembered. */
+    private settling = new Map<string, NodeJS.Timeout>();
 
     protected override onAnnounce(ns: string, data: string[]): void {
         if (ns === "c4.dm.tc") {
@@ -37,12 +40,22 @@ export class OutletDimmer extends DmxDevice {
         super.onAnnounce(ns, data);
     }
 
-    /** An outlet's level (%) as its light state; a level above 0 is remembered for a plain turn-on. */
+    /** An outlet's level (%) as its light state; a level above 0 that stands is remembered for a plain turn-on. */
     private applyLevel(ch: number, pct: number): void {
         const ep = ENDPOINT_OF[ch];
         if (!ep) return;
         const level = pctToBrightness(Math.min(100, pct));
-        if (level > 0) this.saveSetting(lastLevelKey(ep), level);
+        // It reports mid-ramp too: the last step of a fade to off is not the level to come back to.
+        this.cancel(this.settling.get(ep));
+        this.settling.delete(ep);
+        if (level > 0)
+            this.settling.set(
+                ep,
+                this.after(LEVEL_SETTLE, () => {
+                    this.settling.delete(ep);
+                    this.saveSetting(lastLevelKey(ep), level);
+                }),
+            );
         this.publish(level > 0 ? {[`state_${ep}`]: "ON", [`brightness_${ep}`]: level} : {[`state_${ep}`]: "OFF"});
     }
 
@@ -71,21 +84,19 @@ export class OutletDimmer extends DmxDevice {
         const ep = meta.endpoint ?? "l1";
         const ch = OUTLET_ENDPOINTS[ep];
         if (ch === undefined) throw new Error(`unknown outlet '${ep}'`);
-        const msg = meta.message;
-        let state = msg.state === undefined ? undefined : String(msg.state).toUpperCase();
-        if (state === "TOGGLE") state = String(this.state()[`state_${ep}`] ?? "OFF").toUpperCase() === "ON" ? "OFF" : "ON";
+        const isOn = () => String(this.state()[`state_${ep}`] ?? "OFF").toUpperCase() === "ON";
+        const {on, brightness, transition} = lightRequest(meta.message, true, isOn, MAX_TRANSITION_S);
         let level: number;
-        if (state === "OFF") level = 0;
-        else if (msg.brightness !== undefined) level = Math.round(toNumber(msg.brightness, 0, 254));
+        if (on === false) level = 0;
+        else if (brightness !== undefined) level = brightness;
         else level = Number(this.setting<number>(lastLevelKey(ep), 254)) || 254;
         const pct = level <= 0 ? 0 : Math.max(1, Math.min(100, Math.round((level * 100) / 254)));
-        const seconds = msg.transition === undefined ? 0 : toNumber(msg.transition, 0, MAX_TRANSITION_S);
-        const ms = Math.round(seconds * 1000);
+        const ms = Math.round((transition ?? 0) * 1000);
         const send =
             ms > 0
                 ? () => this.sendText(`0i${hex4(this.nextSeq())} c4.dm.rtl ${hex2(ch)} ${hex2(pct)} ${ms.toString(16).padStart(8, "0")}`)
                 : () => this.set(`c4.dm.tv ${hex2(ch)} 00 ${hex2(pct)}`);
-        await this.ctx.link.sendWithRecovery(this.ieee, send, "outlet command");
+        if (!(await this.ctx.link.sendWithRecovery(this.ieee, send, "outlet command", ep))) return undefined;
         if (level > 0) this.saveSetting(lastLevelKey(ep), level);
         return level > 0 ? {state: "ON", brightness: level} : {state: "OFF"};
     }

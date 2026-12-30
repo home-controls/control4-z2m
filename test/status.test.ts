@@ -9,7 +9,7 @@ import {buildIdOf, fileHash} from "../src/core/build";
 import {CONTRACT} from "../src/core/constants";
 import {CONVERTER_KEY, RUNTIME_API} from "../src/z2m/global";
 import {buildId, distBuildId} from "../tools/build-id.mjs";
-import {CONTRACT_FIELDS} from "./contract";
+import {CONTRACT_EVENTS} from "./contract";
 
 /**
  * Every contract number and its event fields. When the fixture's fields change,
@@ -18,6 +18,8 @@ import {CONTRACT_FIELDS} from "./contract";
  */
 const CONTRACTS: Record<number, string[]> = {
     1: ["action", "base", "button", "button_id", "command", "device", "gesture", "ieee", "known_taps", "model", "tap_index"],
+    // `test`: true on every event of a made-up press (the press request).
+    2: ["action", "base", "button", "button_id", "command", "device", "gesture", "ieee", "known_taps", "model", "tap_index", "test"],
 };
 
 /**
@@ -34,8 +36,12 @@ const src = (...parts: string[]) => path.resolve(__dirname, "..", "src", ...part
 const dist = (kind: string) => path.resolve(__dirname, "..", "dist", kind, "control4.mjs");
 
 describe("contract", () => {
-    it("names the fields the contract fixture holds", () => {
-        expect(CONTRACT_FIELDS, `contract ${CONTRACT}`).toEqual(CONTRACTS[CONTRACT]);
+    it("names the fields the contract fixture and the recorded press runs hold", () => {
+        const file = path.resolve(__dirname, "..", "contract", "home-assistant.json");
+        const runs: {published: object[]}[] = Object.values(JSON.parse(fs.readFileSync(file, "utf8")).pressRuns);
+        const events: object[] = [...CONTRACT_EVENTS, ...runs.flatMap((r) => r.published)];
+        const fields = [...new Set(events.flatMap((e) => Object.keys(e)))].sort();
+        expect(fields, `contract ${CONTRACT}`).toEqual(CONTRACTS[CONTRACT]);
     });
 });
 
