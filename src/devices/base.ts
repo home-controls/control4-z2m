@@ -15,7 +15,7 @@ import type {Logger} from "../core/log";
 import {buildFrame, hex4, type ParsedFrame, printable, type ZclValue} from "../core/protocol";
 import type {Store} from "../core/store";
 import type {OutFrame} from "../core/transport";
-import {MADE_UP_COUNT_MS, MADE_UP_RELEASE_MS, type PressTarget} from "./press";
+import {HELD_LOST_MS, MADE_UP_COUNT_MS, MADE_UP_RELEASE_MS, type PressTarget} from "./press";
 
 export type Payload = Record<string, unknown>;
 
@@ -271,6 +271,7 @@ export abstract class C4Device implements LinkDevice {
         const madeUp = extra.action_test === true;
         const emitFast = (fast: Gesture, allTapsKnown: boolean) => this.emitAction(button, fast, {...extra, action_known_taps: allTapsKnown}, false);
         if (fastTaps && gesture === "release" && !madeUp) this.rememberRelease(button);
+        if (!madeUp) this.trackHold(button, gesture);
         const run = this.madeUpTap;
         if (run && !madeUp && run.button === button && (gesture === "press" || gesture === "hold")) run.overtaken = true;
         const tap = fastTaps ? this.ctx.fast.observe(this.tapKey(button), gesture, this.tapWindow(), emitFast, this.hasHold, madeUp) : {};
@@ -288,6 +289,20 @@ export abstract class C4Device implements LinkDevice {
         if (tap.fastCount) emitFast(tap.fastCount, tap.allTapsKnown === true);
     }
 
+    /** The buttons held down now, each with the timer that gives up on its let-go. */
+    private readonly heldButtons = new Map<string, NodeJS.Timeout>();
+
+    private trackHold(button: string, gesture: Gesture): void {
+        if (!["hold", "hold_release", "press", "release"].includes(gesture)) return;
+        this.cancel(this.heldButtons.get(button));
+        this.heldButtons.delete(button);
+        if (gesture === "hold")
+            this.heldButtons.set(
+                button,
+                this.after(HELD_LOST_MS, () => this.heldButtons.delete(button)),
+            );
+    }
+
     /** The made-up tap under way: what it has published, and whether a real press took over. */
     private madeUpTap: {button: string; published: string[]; overtaken: boolean} | undefined;
 
@@ -300,9 +315,10 @@ export abstract class C4Device implements LinkDevice {
      * Make up one tap of a button (a press request): the run of events a finger's
      * tap publishes, on the same topics and through the same tap counter, each
      * marked `test`. Nothing is sent to the device, so a button that drives its
-     * own load is refused. A real press on the button takes over: the tap counter
-     * counts both, and the rest of the made-up tap is dropped, since the device's
-     * own release and count follow. Resolves to the actions published.
+     * own load is refused, and so is one being held or tapped right now. A real
+     * press on the button takes over: the tap counter counts both, and the rest of
+     * the made-up tap is dropped, since the device's own release and count follow.
+     * Resolves to the actions published.
      */
     async pressTap(button: string): Promise<string[]> {
         const targets = this.pressTargets();
@@ -312,6 +328,7 @@ export abstract class C4Device implements LinkDevice {
         if (target.drivesLoad) throw new Error(`${button} drives the device's own load, which a made-up press can't switch`);
         if (this.madeUpTap) throw new Error("a made-up press is still running on this device");
         if (this.ctx.fast.counting(this.tapKey(button))) throw new Error(`${button} was pressed just now, and its taps are still being counted`);
+        if (this.heldButtons.has(button)) throw new Error(`${button} is being held`);
         const run = {button, published: [] as string[], overtaken: false};
         this.madeUpTap = run;
         const extra = {action_button_id: target.id, action_test: true};

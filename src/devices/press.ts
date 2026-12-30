@@ -10,6 +10,8 @@ export interface PressTarget {
 
 /** The gestures a press request takes. */
 export const PRESS_GESTURES = ["tap"] as const;
+/** A button whose let-go never arrived counts as held for this long. */
+export const HELD_LOST_MS = 60_000;
 /** A made-up tap's release comes this long after its press, as a finger's does. */
 export const MADE_UP_RELEASE_MS = 100;
 /** Its device count comes this long after the press, as a keypad's own does: later than the longest tap window. */

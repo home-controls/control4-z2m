@@ -135,6 +135,16 @@ describe("a real press during a made-up one", () => {
         ]);
     });
 
+    it("takes over with a hold too, when its press was lost on the way", async () => {
+        const from = rig.events.length;
+        const run = expect(device(KC).pressTap("button_1")).rejects.toThrow(/real press on button_1 took over/);
+        await tick(300);
+        rig.ascii(KC, "0t0051 sa c4.dmx.hc 00");
+        await tick(3_000);
+        await run;
+        expect(shown(from).at(-1)).toBe("button_1_hold");
+    });
+
     it("on another button leaves it alone", async () => {
         const run = device(KP).pressTap("button_1");
         await tick(50);
@@ -187,6 +197,36 @@ describe("a press request is refused", () => {
         rig.ascii(KP, "0t0041 sa c4.kp.bb 00");
         await tick(100);
         await refused(KP, "button_1", /still being counted/);
+    });
+
+    it("while the button is held, until it is let go", async () => {
+        const kc = rig.devices.get(KC);
+        if (kc) kc.options = {button_layout: "1, 4, 5", button_numbering: "slots"};
+        rig.ascii(KC, "0t0051 sa c4.dmx.bp 00");
+        await tick(500);
+        rig.ascii(KC, "0t0052 sa c4.dmx.hc 00");
+        await tick(5_000);
+        const from = rig.events.length;
+        await refused(KC, "button_1", /button_1 is being held/);
+        expect(rig.events.length).toBe(from);
+        const other = device(KC).pressTap("button_4"); // only that button
+        await tick(2_000);
+        await other;
+        rig.ascii(KC, "0t0053 sa c4.dmx.he 00");
+        await tick(100);
+        const run = device(KC).pressTap("button_1");
+        await tick(2_000);
+        expect((await run).at(-1)).toBe("button_1_single");
+    });
+
+    it("on a held button no longer than a minute, should its let-go be lost", async () => {
+        rig.ascii(KC, "0t0052 sa c4.dmx.hc 00");
+        await tick(59_000);
+        await refused(KC, "button_1", /is being held/);
+        await tick(2_000);
+        const run = device(KC).pressTap("button_1");
+        await tick(2_000);
+        expect((await run).at(-1)).toBe("button_1_single");
     });
 
     it("part way, when the extension stops", async () => {
