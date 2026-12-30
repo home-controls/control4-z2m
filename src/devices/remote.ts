@@ -220,6 +220,9 @@ export class Remote extends C4Device {
     /** The last wake or key, and the last re-join (announce): a controller read soon after one refreshes the screen. */
     private lastActive = Number.NEGATIVE_INFINITY;
     private lastRejoin = Number.NEGATIVE_INFINITY;
+    /** Its last Control4 frame, and the last send to its screen it didn't take (awake). */
+    private lastFrame = Number.NEGATIVE_INFINITY;
+    private lastLost = Number.NEGATIVE_INFINITY;
     private lastDiag = Number.NEGATIVE_INFINITY;
     private bootstrapped = false;
     /** Sends (beep, backlight, awake time) asked for while the remote slept, by key: they go out with its next wake. */
@@ -254,10 +257,43 @@ export class Remote extends C4Device {
         await this.set(`c4.ln.ri "${r}" "${src}"`);
     }
 
-    /** Whether the remote sent us anything in the last AWAKE_FOR: if not, it is asleep and a set can't reach it. */
+    /**
+     * Whether the remote sent a Control4 frame (a key, a wake, a reply) in the last AWAKE_FOR, and took
+     * what was sent since: if not, it is asleep and a set can't reach it. Its check-ins don't count: it
+     * sends one, with its controller read, every 10.6 minutes while asleep.
+     */
     protected awake(): boolean {
-        const since = this.ctx.link.sinceUnicast(this.ieee, this.ctx.now());
-        return since !== undefined && since < AWAKE_FOR;
+        return this.lastFrame > this.lastLost && this.ctx.now() - this.lastFrame < AWAKE_FOR;
+    }
+
+    /** A send to its screen was lost: it is asleep, whatever it sent before. */
+    protected noteLost(): void {
+        this.lastLost = this.ctx.now();
+        this.screenPending = true;
+    }
+
+    /** The screen parts with a send on its way, and whether another was asked for meanwhile. */
+    private pushing = new Map<string, boolean>();
+
+    /**
+     * One send of a screen part (`what`) at a time: those asked for meanwhile become one more, which
+     * reads the newest setting, or wait for the wake when the remote didn't take the first.
+     */
+    protected async pushLatest(what: string, push: () => Promise<unknown>): Promise<void> {
+        if (this.holdForWake(what)) return;
+        if (this.pushing.has(what)) {
+            this.pushing.set(what, true);
+            return;
+        }
+        this.pushing.set(what, false);
+        try {
+            do {
+                this.pushing.set(what, false);
+                await push();
+            } while (this.pushing.get(what) && this.alive && !this.holdForWake(what));
+        } finally {
+            this.pushing.delete(what);
+        }
     }
 
     /**
@@ -267,7 +303,7 @@ export class Remote extends C4Device {
     protected holdForWake(what: string): boolean {
         if (this.awake()) return false;
         this.screenPending = true;
-        this.log.debug(`Control4 ${this.name}: ${what} held for the remote's next wake (nothing heard from it for ${AWAKE_FOR / 1000} s)`);
+        this.log.debug(`Control4 ${this.name}: ${what} held for the remote's next wake (asleep)`);
         return true;
     }
 
@@ -306,7 +342,7 @@ export class Remote extends C4Device {
         try {
             await this.sendRoomInfo(this.room(), this.source());
         } catch (error) {
-            this.screenPending = true;
+            this.noteLost();
             this.log.warning(`Control4 ${this.name}: LCD rows undelivered (${(error as Error).message}) - will re-send when the remote wakes`);
             return false;
         }
@@ -370,6 +406,7 @@ export class Remote extends C4Device {
 
     override handleAscii(frame: ParsedFrame): void {
         const t = frame.tokens;
+        this.lastFrame = this.ctx.now();
         if (frame.kind === "init" && t[1] === "c4.ln.gi" && t.length >= 5) {
             const listId = parseHex(t[2]);
             const offset = parseHex(t[3]);
@@ -717,13 +754,13 @@ export class Remote extends C4Device {
             case "active_source": {
                 const text = value === null || value === undefined ? "" : String(value);
                 this.saveSetting(key, text);
-                if (!this.holdForWake("LCD rows")) await this.pushRoomInfo();
+                await this.pushLatest("LCD rows", () => this.pushRoomInfo());
                 return {[key]: key === "room_name" ? this.room() : text};
             }
             case "set_room_info": {
                 if (obj.room !== undefined) this.saveSetting("room_name", String(obj.room ?? ""));
                 if (obj.source !== undefined) this.saveSetting("active_source", String(obj.source ?? ""));
-                if (!this.holdForWake("LCD rows")) await this.pushRoomInfo();
+                await this.pushLatest("LCD rows", () => this.pushRoomInfo());
                 return {room_name: this.room(), active_source: this.source()};
             }
             case "show_list":
@@ -824,12 +861,14 @@ export class Sr260 extends Remote {
     }
 
     /** The text colour now; one the remote didn't take waits for its next wake like the rows. */
-    private async sendColour(byte: number): Promise<void> {
+    private async sendColour(): Promise<void> {
+        const byte = this.setting<number>("text_color_byte");
+        if (typeof byte !== "number") return;
         try {
             await this.set(`c4.zr.tc ${hex2(byte)}`);
         } catch (error) {
             if (!isDeliveryFailure(error)) throw error;
-            this.screenPending = true;
+            this.noteLost();
             this.log.warning(`Control4 ${this.name}: text colour undelivered (${(error as Error).message}) - will re-send when the remote wakes`);
         }
     }
@@ -838,7 +877,7 @@ export class Sr260 extends Remote {
         if (key === "text_color") {
             const byte = rgb332(value); // throws on what isn't a colour, keeping the saved one
             this.saveSetting("text_color_byte", byte);
-            if (byte !== undefined && !this.holdForWake("text colour")) await this.sendColour(byte);
+            if (byte !== undefined) await this.pushLatest("text colour", () => this.sendColour());
             return {text_color: byte === undefined ? "" : rgb332Hex(byte)};
         }
         if (key === "show_message") {

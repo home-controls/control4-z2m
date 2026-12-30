@@ -738,6 +738,47 @@ describe("screen after a wake or re-join", () => {
         expect(sent260(from)).toEqual([]);
     });
 
+    it("holds a colour and rows set just after a check-in: the remote sent it asleep", async () => {
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(10 * 60_000);
+        const from = rig.transport.sent.length;
+        controllerRead();
+        await tick(1_000);
+        await set(R260, "text_color", "#00ff00");
+        await set(R260, "active_source", "TV");
+        await tick(5_000);
+        expect(sent260(from)).toEqual([]);
+        rig.ascii(R260, "0t0002 sa c4.zr.mot");
+        await tick(1_000);
+        expect(sent260(from)).toEqual([expect.stringMatching(/^c4\.zr\.tm /), 'c4.ln.ri "Home" "TV"', "c4.zr.tc 1c"]);
+    });
+
+    it("sends only the newest of the colours set while one is on its way, and none once one was lost", async () => {
+        const colours = ["#ff0000", "#00ff00", "#0000ff", "#ffffff"];
+        hear(R260);
+        rig.transport.latency = 500;
+        let from = rig.transport.sent.length;
+        for (const c of colours) void rig.runtime.set(R260, "text_color", c, {message: {text_color: c}});
+        await tick(5_000);
+        expect(sent260(from).filter((c) => c.startsWith("c4.zr.tc"))).toEqual(["c4.zr.tc e0", "c4.zr.tc ff"]);
+        // Asleep after all: the first is lost, and the others wait for the wake.
+        const tries: string[] = [];
+        rig.transport.failWith = (f) => {
+            tries.push(f.data.toString("latin1").trim().slice(7));
+            return fails();
+        };
+        hear(R260);
+        for (const c of colours) void rig.runtime.set(R260, "text_color", c, {message: {text_color: c}});
+        await tick(1_000);
+        await set(R260, "text_color", "#00ff00");
+        expect(tries.filter((c) => c.startsWith("c4.zr.tc"))).toEqual(["c4.zr.tc e0"]);
+        rig.transport.failWith = undefined;
+        from = rig.transport.sent.length;
+        rig.ascii(R260, "0t0003 sa c4.zr.bb 10 0000 0000 00000000");
+        await tick(3_000);
+        expect(sent260(from).at(-1)).toBe("c4.zr.tc 1c");
+    });
+
     it("refreshes on a controller read that follows a re-join", async () => {
         await set(R260, "show_list", {title: "Watch", items: "YouTube|Netflix"});
         await tick(10 * 60_000);
