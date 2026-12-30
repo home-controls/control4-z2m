@@ -100,15 +100,15 @@ Said of a device that has answered none of its last 3 keepalives, or none of the
 _Avoid_: Offline, dead
 
 **Stuck re-joining**:
-Said of a device that keeps re-joining the network again and again (3 times within 3.5 hours), a sign its firmware needs a reboot.
+Said of a device that keeps re-joining the network again and again (3 times within 3.5 hours), a sign its firmware needs a reboot. Announces less than 10 minutes apart count as one re-join.
 _Avoid_: Flapping
 
 **Remote reboot**:
-Restarting a device's firmware from Home Assistant or the extension, with its load left at its level and its settings kept. On a DIM1-Z it does what 15 taps on the top paddle do. The KC120277 and APD120 reboot on `0i c4.sy.rb` too (tested), but the extension sends that only to the DIM1-Z so far (#12).
+Restarting a device's firmware from Home Assistant or the extension, with its load left at its level and its settings kept. On a DIM1-Z it does what 15 taps on the top paddle do. The KC120277 and APD120 do it on `0i c4.sy.rb` (#12).
 _Avoid_: Reset (that clears settings), restart (that is an instance's)
 
 **Reset reason**:
-What a device's firmware last restarted on, as it reports it: a power-up, a software reboot, a crash on an assert, a watchdog.
+What a device's firmware last restarted on, as it reports it: a power-up, a software reboot, a crash on an assert, a watchdog. It keeps its value until the next restart, so seeing it again is not a new one.
 _Avoid_: Boot reason, room info
 
 ### Remotes

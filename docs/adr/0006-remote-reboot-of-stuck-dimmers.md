@@ -6,7 +6,9 @@ from its own paddles, but nothing sent to it is answered (archived issue 60). An
 interrupt frame `0i c4.dm.rb` turned out to reboot a DIM1-Z in about 2 s, with its load at the same level and
 every setting kept. So the extension now does it on its own:
 - when a DIM1-Z becomes unreachable, and at its later missed keepalives;
-- when it re-joins 3 times within 3.5 h of its last reboot.
+- when it re-joins 3 times within 3.5 h of its last reboot. Announces less than 10 minutes apart count as one
+  re-join (added 2026-12-24, #87: a healthy SW120277 announced itself twice in 50 s, and a third would have
+  rebooted an APD120).
 
 A Reboot button covers the rest by hand.
 
