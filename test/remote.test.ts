@@ -40,6 +40,14 @@ describe("SR250 LCD rows", () => {
         expect(rig.cmds(from)).toEqual(['c4.ln.ri "Den" "Apple TV"']);
     });
 
+    it("takes a null room or source as none, not as the word", async () => {
+        hear(R250);
+        await set(R250, "set_room_info", {room: "Den", source: "Apple TV"});
+        const from = rig.transport.sent.length;
+        expect(await set(R250, "set_room_info", {room: null, source: null})).toEqual({room_name: "Home", active_source: ""});
+        expect(rig.cmds(from)).toEqual(['c4.ln.ri "Home" ""']);
+    });
+
     it("uses the device option as the fallback room", () => {
         (rig.devices.get(R250) as {options: Record<string, unknown>}).options.lcd_default_room = "Great Room";
         expect((rig.runtime.get(R250) as unknown as {room(): string}).room()).toBe("Great Room");

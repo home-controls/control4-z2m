@@ -69,6 +69,44 @@ describe("a load command a newer one overtook", () => {
         expect(await off).toEqual({state: "OFF"});
     });
 
+    /** Every frame that turns a load off fails, on the retry too. */
+    const failOff = (off: (data: Buffer) => boolean) => {
+        rig.transport.failWith = (frame) => (off(frame.data) ? new DeliveryError("no delivery confirmation", "unconfirmed") : undefined);
+    };
+    const levelOff = (d: Buffer) => d[2] === 0x04 && d[3] === 0;
+    const zclOff = (d: Buffer) => d.length === 3 && d[2] === 0x00;
+
+    it.each<[string, string, (d: Buffer) => boolean, string | undefined]>([
+        ["C4-DIM1-Z", DIM, levelOff, undefined],
+        ["C4-APD120", APD, levelOff, undefined],
+        ["C4-SW120277", SW, zclOff, undefined],
+        ["LOZ-5S1-W", OUTLET, (d) => d.toString("latin1").includes("c4.dm.tv 00 00 00"), "l1"],
+        ["C4-4SF120", FAN, (d) => d.toString("latin1").includes("c4.dmx.fsc 00 00"), undefined],
+    ])("but reached a %s still says what the load does when the newer one never got there", async (_model, ieee, isOff, endpoint) => {
+        rig.transport.latency = 200;
+        failOff(isOff);
+        const on = set(ieee, {state: "ON"}, endpoint);
+        await tick(50);
+        const off = expect(set(ieee, {state: "OFF"}, endpoint)).rejects.toThrow(DeliveryError);
+        await tick(10_000);
+        await off;
+        expect(await on).toMatchObject({state: "ON"});
+    });
+
+    it("and reached the load publishes nothing when a newer one got there, though the newest did not", async () => {
+        rig.transport.latency = 200;
+        failOff(levelOff);
+        const first = set(DIM, {brightness: 100});
+        await tick(10);
+        const second = set(DIM, {brightness: 200});
+        await tick(10);
+        const third = expect(set(DIM, {state: "OFF"})).rejects.toThrow(DeliveryError);
+        await tick(10_000);
+        await third;
+        expect(await first).toBeUndefined();
+        expect(await second).toEqual({state: "ON", brightness: 200});
+    });
+
     it("is still sent again when nothing newer came", async () => {
         const from = rig.transport.sent.length;
         failOnce((d) => d[2] === 0x04);

@@ -165,8 +165,8 @@ export class Link {
     private waiting: {ieee: string; urgent: boolean; go: () => void; fail: (e: Error) => void}[] = [];
     /** Devices with a load command under way (sendWithRecovery): their frames skip the window. */
     private loadCommands = new Map<string, number>();
-    /** Each load's newest command (sendWithRecovery): an older one is not retried over it. */
-    private loadTokens = new Map<string, number>();
+    /** Each load's commands by number (sendWithRecovery): the newest given, the newest delivered, and those not settled yet. */
+    private loads = new Map<string, {newest: number; delivered: number; open: Map<number, Promise<void>>}>();
 
     constructor(private readonly host: LinkHost) {
         this.startedAt = host.now();
@@ -636,44 +636,64 @@ export class Link {
     // -- recovery -----------------------------------------------------------------
 
     /**
-     * Send a load command, once more after a delivery failure. False when a newer command
-     * for the same `load` (a device's channel; "" when it has one load) was given meanwhile:
-     * this one is not sent again, or an ON that got no confirmation would undo the OFF that
-     * followed it, and its caller must not publish what it asked for.
+     * Send a load command, once more after a delivery failure. True when it is the last
+     * one the load got, and so says what the load does. A newer command for the same
+     * `load` (a device's channel; "" when it has one load) overtakes it: it is not sent
+     * again, or an ON that got no confirmation would undo the OFF that followed it. One
+     * that had already reached the load waits for the newer one's outcome: false when that
+     * got there, and the caller must not publish what it asked for; true when it didn't.
      */
     async sendWithRecovery(ieee: string, send: () => Promise<unknown>, label: string, load = ""): Promise<boolean> {
         const key = `${ieee}:${load}`;
-        const token = (this.loadTokens.get(key) ?? 0) + 1;
-        this.loadTokens.set(key, token);
-        const latest = () => this.loadTokens.get(key) === token;
+        const cmds = this.loads.get(key) ?? {newest: 0, delivered: 0, open: new Map<number, Promise<void>>()};
+        this.loads.set(key, cmds);
+        const token = ++cmds.newest;
+        let settled = () => {};
+        cmds.open.set(token, new Promise((resolve) => (settled = resolve)));
+        // A load command is someone at a switch: its frames skip the send window.
+        this.loadCommands.set(ieee, (this.loadCommands.get(ieee) ?? 0) + 1);
+        try {
+            if (!(await this.deliverLoad(ieee, send, label, () => cmds.newest === token))) return false;
+            cmds.delivered = Math.max(cmds.delivered, token);
+        } finally {
+            cmds.open.delete(token);
+            settled();
+            const n = (this.loadCommands.get(ieee) ?? 1) - 1;
+            if (n > 0) this.loadCommands.set(ieee, n);
+            else this.loadCommands.delete(ieee);
+        }
+        while (cmds.delivered === token) {
+            const newer = [...cmds.open].find(([t]) => t > token);
+            if (!newer) return true;
+            await newer[1];
+        }
+        return false;
+    }
+
+    /** Send it, and once more after a delivery failure while it is the `newest`; false when it was given up for a newer one. */
+    private async deliverLoad(ieee: string, send: () => Promise<unknown>, label: string, newest: () => boolean): Promise<boolean> {
         const superseded = () => {
             this.host.log.debug(`Control4: ${label} to ${ieee} was overtaken by a newer one - not sent again`);
             return false;
         };
-        // A load command is someone at a switch: its frames skip the send window.
-        this.loadCommands.set(ieee, (this.loadCommands.get(ieee) ?? 0) + 1);
         try {
             await send();
-            return latest();
+            return true;
         } catch (error) {
             if (!isDeliveryFailure(error)) throw error;
-            if (!latest()) return superseded();
+            if (!newest()) return superseded();
             this.host.log.info(`Control4: ${label} to ${ieee} failed (${(error as Error).message}) - refreshing routes, retrying in ${RETRY_DELAY / 1000}s`);
             this.requestRouteRefresh(`${label} to ${ieee} failed`);
             await sleep(RETRY_DELAY);
-            if (!latest()) return superseded();
+            if (!newest()) return superseded();
             try {
                 await send();
             } catch (retryError) {
-                if (!latest() && isDeliveryFailure(retryError)) return superseded();
+                if (!newest() && isDeliveryFailure(retryError)) return superseded();
                 throw retryError;
             }
             this.host.log.info(`Control4: ${label} to ${ieee} succeeded on retry`);
-            return latest();
-        } finally {
-            const n = (this.loadCommands.get(ieee) ?? 1) - 1;
-            if (n > 0) this.loadCommands.set(ieee, n);
-            else this.loadCommands.delete(ieee);
+            return true;
         }
     }
 

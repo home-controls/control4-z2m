@@ -160,7 +160,7 @@ export class LoadControl {
         const hardware = this.options.hardwareFade !== undefined && transitionOverride !== undefined && transitionOverride > 0;
         const fadeFor = (level: number) => hardware && (this.options.fadeAllowed?.(level) ?? true);
 
-        // A command a newer one overtook publishes nothing: the newer one says what the load does.
+        // A command a newer one overtook publishes nothing, unless the newer one never got there: the last delivered says what the load does.
         if (on === false || (brightness === 0 && on !== true)) {
             if (fadeFor(0)) return (await this.fadeTo(0, transitionOverride as number)) === undefined ? undefined : {state: "OFF"};
             const t = Math.max(transitionOverride ?? this.offTransition(), this.options.minOffTransition ?? 0);
