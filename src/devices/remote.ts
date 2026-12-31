@@ -220,7 +220,7 @@ export class Remote extends C4Device {
     /** The last wake or key, and the last re-join (announce): a controller read soon after one refreshes the screen. */
     private lastActive = Number.NEGATIVE_INFINITY;
     private lastRejoin = Number.NEGATIVE_INFINITY;
-    /** Its last Control4 frame, and the last send to its screen it didn't take (awake). */
+    /** Its last Control4 frame, and the last send it didn't take (awake). */
     private lastFrame = Number.NEGATIVE_INFINITY;
     private lastLost = Number.NEGATIVE_INFINITY;
     private lastDiag = Number.NEGATIVE_INFINITY;
@@ -266,10 +266,39 @@ export class Remote extends C4Device {
         return this.lastFrame > this.lastLost && this.ctx.now() - this.lastFrame < AWAKE_FOR;
     }
 
-    /** A send to its screen was lost: it is asleep, whatever it sent before. */
-    protected noteLost(): void {
-        this.lastLost = this.ctx.now();
-        this.screenPending = true;
+    /** Every send, noting whether the remote took it (awake). */
+    override async sendText(text: string, dstEp?: number, srcEp?: number, options?: {ack?: boolean}): Promise<void> {
+        const askedAt = this.ctx.now();
+        try {
+            await super.sendText(text, dstEp, srcEp, options);
+            this.lastLost = Number.NEGATIVE_INFINITY;
+        } catch (error) {
+            // A frame since then: it woke while this send was failing.
+            if (isDeliveryFailure(error) && this.lastFrame <= askedAt) this.lastLost = this.ctx.now();
+            throw error;
+        }
+    }
+
+    /** The last of the changes asked for (inTurn), while any is under way. */
+    private turn: Promise<void> | undefined;
+
+    /**
+     * `run` once the changes asked for before it are done, so it sees awake() as it is when its
+     * send would go out: a remote may fall asleep with several waiting, and each send it then
+     * misses takes about 3 s.
+     */
+    protected inTurn<T>(run: () => Promise<T>): Promise<T> {
+        const done = this.turn ? this.turn.then(run) : run();
+        const turn: Promise<void> = done
+            .then(
+                () => undefined,
+                () => undefined,
+            )
+            .then(() => {
+                if (this.turn === turn) this.turn = undefined;
+            });
+        this.turn = turn;
+        return done;
     }
 
     /** The screen parts with a send on its way, and whether another was asked for meanwhile. */
@@ -280,7 +309,6 @@ export class Remote extends C4Device {
      * reads the newest setting, or wait for the wake when the remote didn't take the first.
      */
     protected async pushLatest(what: string, push: () => Promise<unknown>): Promise<void> {
-        if (this.holdForWake(what)) return;
         if (this.pushing.has(what)) {
             this.pushing.set(what, true);
             return;
@@ -288,9 +316,11 @@ export class Remote extends C4Device {
         this.pushing.set(what, false);
         try {
             do {
-                this.pushing.set(what, false);
-                await push();
-            } while (this.pushing.get(what) && this.alive && !this.holdForWake(what));
+                await this.inTurn(async () => {
+                    this.pushing.set(what, false);
+                    if (!this.holdForWake(what)) await push();
+                });
+            } while (this.pushing.get(what) && this.alive);
         } finally {
             this.pushing.delete(what);
         }
@@ -308,20 +338,24 @@ export class Remote extends C4Device {
     }
 
     /** `send` now when the remote is awake; otherwise (or when it fails) at its next wake, the latest per `key`. */
-    protected async sendOrHold(key: string, send: () => Promise<void>): Promise<void> {
+    protected sendOrHold(key: string, send: () => Promise<void>): Promise<void> {
         // This one is newer than whatever waits for the wake.
         this.held.delete(key);
-        if (this.awake()) {
-            try {
-                await send();
-                return;
-            } catch (error) {
-                if (!isDeliveryFailure(error)) throw error;
+        return this.inTurn(async () => {
+            // And than one that failed while this one waited its turn.
+            this.held.delete(key);
+            if (this.awake()) {
+                try {
+                    await send();
+                    return;
+                } catch (error) {
+                    if (!isDeliveryFailure(error)) throw error;
+                }
             }
-        }
-        this.held.set(key, send);
-        this.screenPending = true;
-        this.log.debug(`Control4 ${this.name}: ${key} held for the remote's next wake`);
+            this.held.set(key, send);
+            this.screenPending = true;
+            this.log.debug(`Control4 ${this.name}: ${key} held for the remote's next wake`);
+        });
     }
 
     /** The held sends; one that fails again stays held. */
@@ -339,14 +373,15 @@ export class Remote extends C4Device {
 
     /** Push the cached rows; false when the remote did not take it (re-sent on wake). */
     async pushRoomInfo(): Promise<boolean> {
+        // Before the send: a change held while it goes out sets it again.
+        this.screenPending = false;
         try {
             await this.sendRoomInfo(this.room(), this.source());
         } catch (error) {
-            this.noteLost();
+            this.screenPending = true;
             this.log.warning(`Control4 ${this.name}: LCD rows undelivered (${(error as Error).message}) - will re-send when the remote wakes`);
             return false;
         }
-        this.screenPending = false;
         return true;
     }
 
@@ -507,7 +542,8 @@ export class Remote extends C4Device {
 
     /**
      * One refresh at a time: the clock (with `sendTime`) and rows, then the open menu, each
-     * tried again (WAKE_TRIES) until delivered. `force` skips the wake debounce.
+     * tried again (WAKE_TRIES) until delivered, or until the remote has sent nothing for
+     * AWAKE_FOR: the rest then waits for its next wake. `force` skips the wake debounce.
      */
     private wakeRefresh(opts: {sendTime: boolean; force?: boolean; wokeAt?: number}): void {
         const now = this.ctx.now();
@@ -521,10 +557,12 @@ export class Remote extends C4Device {
                 try {
                     for (const delay of WAKE_TRIES) {
                         if (delay) await this.sleep(delay);
-                        if (!this.alive) return;
-                        rows ||= await this.refreshRows(opts.sendTime);
+                        // `now`: what started the refresh may be a controller read, not a Control4 frame.
+                        if (!this.alive || this.ctx.now() - Math.max(this.lastFrame, now) >= AWAKE_FOR) return;
+                        // Again, too, when a change was held since the last try.
+                        if (!rows || this.screenPending) rows = await this.refreshRows(opts.sendTime);
                         if (rows) await this.sendHeld();
-                        if (rows && (await this.reshowMenu(wokeAt))) return;
+                        if (rows && (await this.reshowMenu(wokeAt)) && !this.screenPending) return;
                     }
                 } finally {
                     this.refreshing = false;
@@ -868,7 +906,7 @@ export class Sr260 extends Remote {
             await this.set(`c4.zr.tc ${hex2(byte)}`);
         } catch (error) {
             if (!isDeliveryFailure(error)) throw error;
-            this.noteLost();
+            this.screenPending = true;
             this.log.warning(`Control4 ${this.name}: text colour undelivered (${(error as Error).message}) - will re-send when the remote wakes`);
         }
     }
@@ -908,7 +946,9 @@ export class Sr260 extends Remote {
                 const level = Math.round(toNumber(obj.level, 0, 100));
                 const head = `c4.ln.sc 0a 0 64 ${hex2(level)} "`;
                 const label = fitLcd((s) => `0i${SEQ0} ${head}${s}"`, sanitize(String(obj.label ?? "Volume")));
-                if (this.awake()) await this.sendText(`0i${hex4(this.nextSeq())} ${head}${label}"`).catch(() => undefined);
+                await this.inTurn(async () => {
+                    if (this.awake()) await this.sendText(`0i${hex4(this.nextSeq())} ${head}${label}"`).catch(() => undefined);
+                });
                 return undefined;
             }
         }
