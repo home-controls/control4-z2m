@@ -25,6 +25,8 @@ export class FakeTransport implements Transport {
     onFrame: ((f: InFrame) => boolean) | undefined;
     /** Return an error to make a send fail. */
     failWith: ((frame: OutFrame) => Error | undefined) | undefined;
+    /** How long a failing send takes to fail (ms). */
+    failLatency = 0;
     mtorrs: number[] = [];
     /** How long a send takes to be confirmed (ms). */
     latency = 0;
@@ -42,7 +44,10 @@ export class FakeTransport implements Transport {
 
     async send(nwk: number, frame: OutFrame, options?: SendOptions): Promise<void> {
         const err = this.failWith?.(frame);
-        if (err) throw err;
+        if (err) {
+            if (this.failLatency) await new Promise((r) => setTimeout(r, this.failLatency));
+            throw err;
+        }
         this.sent.push({nwk, frame, ack: options?.ack !== false, sleepy: options?.sleepy === true, text: frame.data.toString("latin1").replace(/\r\n$/, "")});
         if (!this.latency) return;
         this.inFlight++;

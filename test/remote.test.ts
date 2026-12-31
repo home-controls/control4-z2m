@@ -371,6 +371,157 @@ describe("a sleeping remote", () => {
         expect(noBattery(rig.cmds(from))).toEqual(['c4.ln.ri "Home" ""', "c4.zr.tc e0"]);
     });
 
+    /** Every try fails after 3 s, as when the remote's parent gets no answer; returns the commands tried. */
+    const failSlowly = () => {
+        const tried: string[] = [];
+        rig.transport.failLatency = 3_000;
+        rig.transport.failWith = (f) => {
+            tried.push(f.data.toString("latin1").replace(/^0[sgir][0-9a-f]{4} |\r\n$/g, ""));
+            return asleep();
+        };
+        return tried;
+    };
+    const setLater = (key: string, value: unknown) => rig.runtime.set(R260, key, value, {message: {[key]: value}});
+
+    it("stops at the first failed send when it falls asleep with changes queued, and sends the latest at its next wake", async () => {
+        hear(R260);
+        const tried = failSlowly();
+        const sets = [
+            setLater("text_color", "#ff0000"),
+            setLater("active_source", "Radio"),
+            setLater("text_color", "#ffffff"),
+            setLater("backlight", 40),
+            setLater("volume_bar", 30),
+            setLater("active_source", "TV"),
+            setLater("text_color", "#00ff00"),
+        ];
+        await tick(30_000);
+        expect(tried).toEqual(["c4.zr.tc e0"]);
+        expect((await Promise.all(sets)).at(-1)).toEqual({text_color: "#00ff00"});
+        expect(rig.log.lines.filter((l) => l.startsWith("warning:"))).toHaveLength(1);
+        rig.transport.failWith = undefined;
+        const from = rig.transport.sent.length;
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(2_000);
+        expect(noBattery(rig.cmds(from))).toEqual([expect.stringMatching(/^c4.zr.tm /), 'c4.ln.ri "Home" "TV"', "c4.zr.tc 1c", "c4.zr.blb 28"]);
+    });
+
+    it("holds a set made after a failed send, though the remote was heard within 20 s", async () => {
+        hear(R260);
+        const tried = failSlowly();
+        void setLater("text_color", "#ff0000");
+        await tick(5_000);
+        await set(R260, "active_source", "TV");
+        await tick(5_000);
+        expect(tried).toEqual(["c4.zr.tc e0"]);
+    });
+
+    it("sends at once again when the remote is heard after a failed send", async () => {
+        hear(R260);
+        rig.transport.failWith = asleep;
+        await set(R260, "text_color", "#ff0000");
+        rig.transport.failWith = undefined;
+        hear(R260);
+        const from = rig.transport.sent.length;
+        await set(R260, "text_color", "#00ff00");
+        expect(rig.cmds(from)).toEqual(["c4.zr.tc 1c"]);
+    });
+
+    it("counts as awake when it was heard while an older send was failing", async () => {
+        hear(R260);
+        failSlowly();
+        const first = setLater("text_color", "#ff0000");
+        await tick(1_000);
+        hear(R260);
+        rig.transport.failWith = undefined;
+        await tick(2_500);
+        await first;
+        const from = rig.transport.sent.length;
+        await set(R260, "text_color", "#00ff00");
+        expect(rig.cmds(from)).toEqual(["c4.zr.tc 1c"]);
+    });
+
+    it("stops a wake's refresh once the remote hasn't been heard for 20 s", async () => {
+        const tried = failSlowly();
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(26_000); // the try under way at 20 s has ended
+        const tries = tried.length;
+        await tick(60_000);
+        expect(tried.slice(tries)).toEqual([]);
+        // Its next key press still brings the rows.
+        rig.transport.failWith = undefined;
+        const from = rig.transport.sent.length;
+        keyPress(R260);
+        await tick(1_000);
+        expect(noBattery(rig.cmds(from))).toEqual(['c4.ln.ri "Home" ""']);
+    });
+
+    it("sends changes made while a wake's refresh is still failing with its next try", async () => {
+        rig.transport.failWith = asleep;
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(1_000);
+        await set(R260, "active_source", "TV");
+        await set(R260, "backlight", 40);
+        rig.transport.failWith = undefined;
+        const from = rig.transport.sent.length;
+        await tick(10_000);
+        expect(noBattery(rig.cmds(from))).toEqual([expect.stringMatching(/^c4.zr.tm /), 'c4.ln.ri "Home" "TV"', "c4.zr.blb 28"]);
+    });
+
+    it("doesn't lose a change held while a wake's rows are going out", async () => {
+        // The clock fails, so the remote counts as asleep until the rows are confirmed.
+        rig.transport.failWith = (f) => (f.data.toString("latin1").includes("c4.zr.tm") ? asleep() : undefined);
+        rig.transport.latency = 1_500;
+        const from = rig.transport.sent.length;
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(2_500); // battery poll to 1.5 s, clock failed, rows from 1.7 to 3.2 s
+        const changed = setLater("active_source", "TV");
+        await tick(20_000);
+        await changed;
+        expect(rig.cmds(from).filter((c) => c.startsWith("c4.ln.ri"))).toEqual(['c4.ln.ri "Home" ""', 'c4.ln.ri "Home" "TV"']);
+    });
+
+    it("sends a setting that failed as the remote woke with its next key press", async () => {
+        hear(R260);
+        failSlowly();
+        const p = setLater("backlight", 20);
+        await tick(1_000);
+        hear(R260);
+        await tick(2_500);
+        await p;
+        rig.transport.failWith = undefined;
+        const from = rig.transport.sent.length;
+        keyPress(R260);
+        await tick(1_000);
+        expect(rig.cmds(from)).toContain("c4.zr.blb 14");
+    });
+
+    it("doesn't bring back an older setting that failed once a newer one was delivered", async () => {
+        hear(R260);
+        failSlowly();
+        const older = setLater("backlight", 20);
+        const newer = setLater("backlight", 80);
+        await tick(1_000);
+        hear(R260);
+        rig.transport.failWith = undefined; // the older one is still failing
+        await tick(3_000);
+        await Promise.all([older, newer]);
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(2_000);
+        expect(rig.cmds().filter((c) => c.startsWith("c4.zr.blb "))).toEqual(["c4.zr.blb 50"]);
+    });
+
+    it("sends at once again after a wake's refresh got through on a later try", async () => {
+        rig.transport.failWith = asleep;
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(2_000); // tries at 0 and 1.5 s
+        rig.transport.failWith = undefined;
+        await tick(5_000); // the try at 5.5 s
+        const from = rig.transport.sent.length;
+        await set(R260, "text_color", "#00ff00");
+        expect(rig.cmds(from)).toEqual(["c4.zr.tc 1c"]);
+    });
+
     it("still commissions a remote it hasn't heard from", async () => {
         rig.stop();
         rig = new Rig();
@@ -738,6 +889,47 @@ describe("screen after a wake or re-join", () => {
         expect(sent260(from)).toEqual([]);
     });
 
+    it("holds a colour and rows set just after a check-in: the remote sent it asleep", async () => {
+        rig.ascii(R260, "0t0001 sa c4.zr.mot");
+        await tick(10 * 60_000);
+        const from = rig.transport.sent.length;
+        controllerRead();
+        await tick(1_000);
+        await set(R260, "text_color", "#00ff00");
+        await set(R260, "active_source", "TV");
+        await tick(5_000);
+        expect(sent260(from)).toEqual([]);
+        rig.ascii(R260, "0t0002 sa c4.zr.mot");
+        await tick(1_000);
+        expect(sent260(from)).toEqual([expect.stringMatching(/^c4\.zr\.tm /), 'c4.ln.ri "Home" "TV"', "c4.zr.tc 1c"]);
+    });
+
+    it("sends only the newest of the colours set while one is on its way, and none once one was lost", async () => {
+        const colours = ["#ff0000", "#00ff00", "#0000ff", "#ffffff"];
+        hear(R260);
+        rig.transport.latency = 500;
+        let from = rig.transport.sent.length;
+        for (const c of colours) void rig.runtime.set(R260, "text_color", c, {message: {text_color: c}});
+        await tick(5_000);
+        expect(sent260(from).filter((c) => c.startsWith("c4.zr.tc"))).toEqual(["c4.zr.tc e0", "c4.zr.tc ff"]);
+        // Asleep after all: the first is lost, and the others wait for the wake.
+        const tries: string[] = [];
+        rig.transport.failWith = (f) => {
+            tries.push(f.data.toString("latin1").trim().slice(7));
+            return fails();
+        };
+        hear(R260);
+        for (const c of colours) void rig.runtime.set(R260, "text_color", c, {message: {text_color: c}});
+        await tick(1_000);
+        await set(R260, "text_color", "#00ff00");
+        expect(tries.filter((c) => c.startsWith("c4.zr.tc"))).toEqual(["c4.zr.tc e0"]);
+        rig.transport.failWith = undefined;
+        from = rig.transport.sent.length;
+        rig.ascii(R260, "0t0003 sa c4.zr.bb 10 0000 0000 00000000");
+        await tick(3_000);
+        expect(sent260(from).at(-1)).toBe("c4.zr.tc 1c");
+    });
+
     it("refreshes on a controller read that follows a re-join", async () => {
         await set(R260, "show_list", {title: "Watch", items: "YouTube|Netflix"});
         await tick(10 * 60_000);
@@ -747,6 +939,19 @@ describe("screen after a wake or re-join", () => {
         controllerRead();
         await tick(1_000);
         expect(sent260(from).map((c) => c.split(" ")[0])).toEqual(["c4.zr.tm", "c4.ln.ri", "c4.ln.sl"]);
+    });
+
+    it("retries a refresh after a re-join, with no Control4 frame heard for a long time", async () => {
+        await tick(10 * 60_000);
+        rig.transport.failWith = (f) => (f.profile === PROFILE_BUTTON ? fails() : undefined);
+        rig.runtime.rejoined(R260);
+        await tick(1_000);
+        controllerRead();
+        await tick(1_000);
+        rig.transport.failWith = undefined;
+        const from = rig.transport.sent.length;
+        await tick(3_000);
+        expect(sent260(from).map((c) => c.split(" ")[0])).toEqual(["c4.zr.tm", "c4.ln.ri"]);
     });
 
     it("refreshes on a controller read soon after a key press", async () => {
