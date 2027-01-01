@@ -1,4 +1,4 @@
-// control4-z2m 0.7.0-rc.2 - Zigbee2MQTT external extension
+// control4-z2m 0.7.0 - Zigbee2MQTT external extension
 // Generated from src/ by tools/build.mjs - edit the TypeScript, not this file.
 
 
@@ -8114,7 +8114,7 @@ var Store = class {
 };
 
 // src/core/version.ts
-var VERSION = true ? "0.7.0-rc.2" : "dev";
+var VERSION = true ? "0.7.0" : "dev";
 
 // src/z2m/global.ts
 var RUNTIME_KEY = "__control4_z2m_runtime__";
